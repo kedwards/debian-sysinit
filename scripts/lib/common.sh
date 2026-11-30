@@ -1,3 +1,59 @@
+# ---------------------------------------------------------------------------
+# Host-side helpers, used by scripts/container-run.sh on the host before it
+# starts the workspace container. Everything else here runs in the container.
+# ---------------------------------------------------------------------------
+
+# Export the host paths and IDs compose.yml uses, passing only bind-mount
+# sources that exist: Docker fails on a dangling socket (e.g. a multiplexer with
+# no agent forwarded) and creates a missing directory as an empty root-owned one.
+export_container_mounts() {
+  if [[ ! -S "${SSH_AUTH_SOCK:-}" ]]; then unset SSH_AUTH_SOCK; fi
+  if [[ -d "$HOME/.ssh" ]]; then export HOST_SSH_DIR="$HOME/.ssh"; fi
+  if [[ -d "$HOME/.1password" ]]; then export HOST_1PASSWORD_DIR="$HOME/.1password"; fi
+
+  HOST_UID="$(id -u)"
+  HOST_GID="$(id -g)"
+  export HOST_UID HOST_GID
+  if [[ -e /dev/kvm ]]; then
+    KVM_GID="$(stat -c %g /dev/kvm)"
+    export KVM_GID
+  fi
+}
+
+# Export SSH_PUBKEY from the "public key" field of 1Password item
+# $SSH_KEY_OP_ITEM (e.g. op://Private/ssh). An existing SSH_PUBKEY wins; with
+# neither set, the container falls back to resolve_ssh_pubkey.
+export_op_ssh_pubkey() {
+  [[ -z "${SSH_PUBKEY:-}" && -n "${SSH_KEY_OP_ITEM:-}" ]] || return 0
+  SSH_PUBKEY="$(op read "${SSH_KEY_OP_ITEM}/public key")" ||
+    { echo "ERROR: op read failed for ${SSH_KEY_OP_ITEM}/public key" >&2; return 1; }
+  export SSH_PUBKEY
+}
+
+# Start a throwaway ssh-agent holding $SSH_KEY_OP_ITEM's private key and point
+# SSH_AUTH_SOCK at it. The key is piped from `op read` into ssh-add, so it never
+# touches disk. Pair with stop_op_ssh_agent in an EXIT trap.
+start_op_ssh_agent() {
+  [[ -n "${SSH_KEY_OP_ITEM:-}" ]] || return 0
+  OP_SSH_AGENT_DIR="$(mktemp -d)"
+  local agent_env
+  agent_env="$(ssh-agent -s -a "$OP_SSH_AGENT_DIR/agent.sock")"
+  eval "$agent_env" >/dev/null
+  op read "${SSH_KEY_OP_ITEM}/private key?ssh-format=openssh" | ssh-add -q - ||
+    { echo "ERROR: failed to load ${SSH_KEY_OP_ITEM} private key into ssh-agent" >&2; return 1; }
+}
+
+stop_op_ssh_agent() {
+  [[ -n "${OP_SSH_AGENT_DIR:-}" ]] || return 0
+  ssh-agent -k >/dev/null 2>&1 || true
+  rm -rf "$OP_SSH_AGENT_DIR"
+  OP_SSH_AGENT_DIR=""
+}
+
+# ---------------------------------------------------------------------------
+# Container-side helpers
+# ---------------------------------------------------------------------------
+
 resolve_ssh_pubkey() {
   local ssh_pubkey="${SSH_PUBKEY:-}"
 

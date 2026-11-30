@@ -6,13 +6,24 @@ vars:
   CLOUD_BASE_IMAGE: debian-13-generic-amd64.qcow2
   CLOUD_IMAGE: debian-13-generic-sysinit.qcow2
   CLOUD_SEED_ISO: debian-13-generic-sysinit-seed.iso
+  # iso:test and manual-test install to a virtio disk, so they need their own
+  # ISO built with DISK=/dev/vda; keeping it separate stops them reusing a
+  # hardware ISO whose preseed targets a disk the VM doesn't have.
+  TEST_ISO_FILE: debian-sysinit-test-vda.iso
 
   # Default user credentials
   USER_NAME: '{{.USER_NAME | default "devops"}}'
   USER_PASSWORD: '{{.USER_PASSWORD | default "devops"}}'
   SSH_HOST: '{{.SSH_HOST | default "127.0.0.1"}}'
   SSH_PORT: '{{.SSH_PORT | default "2222"}}'
-  SSH_PUB_KEY: '{{.SSH_PUB_KEY | default ""}}'
+  # 1Password SSH Key item, e.g. "op://Private/ssh". Build tasks read its public
+  # key into authorized_keys (an explicit SSH_PUBKEY env var takes precedence);
+  # test tasks load its private key into a throwaway ssh-agent, so the private
+  # key is never written to disk. See scripts/container-run.sh.
+  SSH_KEY_OP_ITEM: '{{.SSH_KEY_OP_ITEM | default ""}}'
+
+  # Host-side wrapper for every `docker compose run` (mounts, UID/GID, SSH key)
+  CONTAINER_RUN: bash scripts/container-run.sh
 
   # Display mode for QEMU
   # "gtk" for graphical
@@ -30,64 +41,10 @@ vars:
   WIFI_SSID: '{{.WIFI_SSID | default ""}}'
   WIFI_PSK: '{{.WIFI_PSK | default ""}}'
 
+env:
+  SSH_KEY_OP_ITEM: "{{.SSH_KEY_OP_ITEM}}"
+
 tasks:
-  # host:doctor:
-  #   desc: Wrapper for docker:doctor
-  #   cmds:
-  #     - task scripts/check-requirements.sh
-
-  # host:deps:install:
-  #   desc: Install host packages required for ISO build and test workflows
-  #   cmds:
-  #     - bash scripts/install-requirements.sh
-
-  # doctor:
-  #   desc: Verify containerized tools required for ISO build and test workflows
-  #   deps: [sysinit-builder]
-  #   cmds:
-  #     - HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm sysinit-iso bash scripts/check-requirements.sh
-
-  # build:
-  #   desc: Wrapper for docker:iso:build
-  #   env:
-  #     DISK: "{{.DISK}}"
-  #     USER_NAME: "{{.USER_NAME}}"
-  #     USER_PASSWORD: "{{.USER_PASSWORD}}"
-  #   cmds:
-  #     - task docker:iso:build
-
-  # test:
-  #   desc: Wrapper for docker:iso:test
-  #   env:
-  #     SSH_PORT: "{{.SSH_PORT}}"
-  #     SSH_USER: "{{.USER_NAME}}"
-  #     QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
-  #     KEEP_TEST_DISK: "{{.KEEP_TEST_DISK}}"
-  #   cmds:
-  #     - task docker:iso:test
-
-  # image:build:
-  #   desc: Wrapper for docker:cloud:build
-  #   env:
-  #     USER_NAME: "{{.USER_NAME}}"
-  #     USER_PASSWORD: "{{.USER_PASSWORD}}"
-  #     OUTPUT_IMAGE: "{{.CLOUD_IMAGE}}"
-  #     OUTPUT_SEED: "{{.CLOUD_SEED_ISO}}"
-  #   cmds:
-  #     - task docker:cloud:build
-
-  # image:test:
-  #   desc: Wrapper for docker:cloud:test
-  #   env:
-  #     IMAGE: "{{.CLOUD_IMAGE}}"
-  #     SEED_ISO: "{{.CLOUD_SEED_ISO}}"
-  #     SSH_HOST: "{{.SSH_HOST}}"
-  #     SSH_PORT: "{{.SSH_PORT}}"
-  #     SSH_USER: "{{.USER_NAME}}"
-  #     QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
-  #   cmds:
-  #     - task docker:cloud:test
-
   sysinit-builder:
     desc: Build the workspace container image used for sysinit-iso workflows
     sources:
@@ -97,27 +54,15 @@ tasks:
     status:
       - docker image inspect sysinit-iso-sysinit-iso:latest >/dev/null 2>&1
     cmds:
-      - docker compose build sysinit-iso
+      # Compose builds via buildx bake, which rejects `network: host` without an
+      # --allow=network.host entitlement that `compose build` cannot pass.
+      - docker buildx build --network host --allow network.host -t sysinit-iso-sysinit-iso:latest -f Dockerfile .
 
   shell:
     desc: Open an interactive bash shell inside the workspace container
     deps: [sysinit-builder]
     cmds:
-      - HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm sysinit-iso bash
-
-  iso:build:
-    desc: Build the custom installer ISO inside the workspace container
-    deps: [sysinit-builder]
-    status:
-      - ls debian-*-sysinit.iso >/dev/null 2>&1
-    env:
-      DISK: "{{.DISK}}"
-      USER_NAME: "{{.USER_NAME}}"
-      USER_PASSWORD: "{{.USER_PASSWORD}}"
-      WIFI_SSID: "{{.WIFI_SSID}}"
-      WIFI_PSK: "{{.WIFI_PSK}}"
-    cmds:
-      - HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm sysinit-iso bash scripts/build.sh
+      - '{{.CONTAINER_RUN}} bash'
 
   preseed:render:
     desc: Render preseed.cfg variants from the template and verify their syntax with debconf-set-selections
@@ -129,7 +74,24 @@ tasks:
       WIFI_SSID: "{{.WIFI_SSID}}"
       WIFI_PSK: "{{.WIFI_PSK}}"
     cmds:
-      - HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm sysinit-iso bash scripts/render-preseed.sh
+      - '{{.CONTAINER_RUN}} --pubkey bash scripts/render-preseed.sh'
+
+  iso:build:
+    desc: Build the custom installer ISO inside the workspace container
+    deps: [sysinit-builder]
+    vars:
+      OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
+    status:
+      - '{{if .OUTPUT_ISO}}test -f {{.OUTPUT_ISO}}{{else}}ls debian-*-sysinit.iso >/dev/null 2>&1{{end}}'
+    env:
+      OUTPUT_ISO: '{{if .OUTPUT_ISO}}/workspace/{{.OUTPUT_ISO}}{{end}}'
+      DISK: "{{.DISK}}"
+      USER_NAME: "{{.USER_NAME}}"
+      USER_PASSWORD: "{{.USER_PASSWORD}}"
+      WIFI_SSID: "{{.WIFI_SSID}}"
+      WIFI_PSK: "{{.WIFI_PSK}}"
+    cmds:
+      - '{{.CONTAINER_RUN}} --pubkey bash scripts/build.sh'
 
   iso:test:
     desc: Run the automated installer ISO test suite inside the workspace container (builds with DISK=/dev/vda)
@@ -137,7 +99,9 @@ tasks:
       - task: iso:build
         vars:
           DISK: /dev/vda
+          OUTPUT_ISO: "{{.TEST_ISO_FILE}}"
     env:
+      TEST_ISO: "/workspace/{{.TEST_ISO_FILE}}"
       BOOT_TIMEOUT: "180"
       SSH_HOST: "127.0.0.1"
       SSH_PORT: "{{.SSH_PORT}}"
@@ -145,7 +109,22 @@ tasks:
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
       KEEP_TEST_DISK: "{{.KEEP_TEST_DISK}}"
     cmds:
-      - HOST_UID=$(id -u) HOST_GID=$(id -g) KVM_GID=$(stat -c %g /dev/kvm) docker compose run --rm sysinit-iso bash scripts/test.sh
+      - '{{.CONTAINER_RUN}} --agent bash scripts/test.sh'
+
+  manual-test:
+    desc: Install the ISO to a persistent disk and boot for manual SSH login (host QEMU, builds with DISK=/dev/vda)
+    deps:
+      - task: iso:build
+        vars:
+          DISK: /dev/vda
+          OUTPUT_ISO: "{{.TEST_ISO_FILE}}"
+    env:
+      TEST_ISO: "{{.TEST_ISO_FILE}}"
+      SSH_PORT: "{{.SSH_PORT}}"
+      SSH_USER: "{{.USER_NAME}}"
+      QEMU_DISPLAY: "gtk"
+    cmds:
+      - bash scripts/manual-test.sh
 
   cloud:build:
     desc: Build the Debian cloud image overlay and NoCloud seed ISO inside the workspace container
@@ -159,7 +138,7 @@ tasks:
       OUTPUT_IMAGE: "{{.CLOUD_IMAGE}}"
       OUTPUT_SEED: "{{.CLOUD_SEED_ISO}}"
     cmds:
-      - HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm sysinit-iso bash scripts/build-image.sh
+      - '{{.CONTAINER_RUN}} --pubkey bash scripts/build-image.sh'
 
   cloud:test:
     desc: Run the automated cloud image bootstrap test suite inside the workspace container
@@ -172,25 +151,11 @@ tasks:
       SSH_USER: "{{.USER_NAME}}"
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
     cmds:
-      - HOST_UID=$(id -u) HOST_GID=$(id -g) KVM_GID=$(stat -c %g /dev/kvm) docker compose run --rm sysinit-iso bash scripts/test-image.sh
+      - '{{.CONTAINER_RUN}} --agent bash scripts/test-image.sh'
 
-  clean:
-    desc: Remove generated ISO, image, and local test disk artifacts
-    cmds:
-      - rm -f debian-*-sysinit.iso debian-*-sysinit.qcow2 {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
-
-  manual-test:
-    desc: Install the ISO to a persistent disk and boot for manual SSH login
-    deps: [iso:build]
-    env:
-      SSH_PORT: "{{.SSH_PORT}}"
-      SSH_USER: "{{.USER_NAME}}"
-      QEMU_DISPLAY: "gtk"
-    cmds:
-      - bash scripts/manual-test.sh
   image:run:
     desc: Boot the cloud image manually with SSH forwarding
-    deps: [image:build]
+    deps: [cloud:build]
     env:
       IMAGE: "{{.CLOUD_IMAGE}}"
       SEED_ISO: "{{.CLOUD_SEED_ISO}}"
@@ -215,3 +180,10 @@ tasks:
       SSH_HOST: "{{.SSH_HOST}}"
     cmds:
       - ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {{.SSH_PORT}} {{.USER_NAME}}@{{.SSH_HOST}}
+
+  clean:
+    desc: Remove generated ISO, image, and local test disk artifacts
+    cmds:
+      - rm -f debian-*-sysinit.iso {{.TEST_ISO_FILE}} debian-*-sysinit.qcow2 {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}} {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
+
+

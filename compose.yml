@@ -1,5 +1,6 @@
 services:
   sysinit-iso:
+    image: sysinit-iso-sysinit-iso:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -37,9 +38,11 @@ services:
       WIFI_SSID: ${WIFI_SSID:-}
     volumes:
       - .:/workspace
-      - ${HOME}/.ssh:/tmp/sysinit-home/.ssh:ro
+      # Optional host paths default to /dev/null
+      # The Taskfile sets HOST_SSH_DIR / HOST_1PASSWORD_DIR only if they exist.
+      - ${HOST_SSH_DIR:-/dev/null}:/tmp/sysinit-home/.ssh:ro
       - ${SSH_AUTH_SOCK:-/dev/null}:/tmp/sysinit-home/ssh-agent.sock
-      - ${HOME}/.1password:/tmp/sysinit-home/.1password
+      - ${HOST_1PASSWORD_DIR:-/dev/null}:/tmp/sysinit-home/.1password
     devices:
       - /dev/kvm:/dev/kvm
     group_add:
