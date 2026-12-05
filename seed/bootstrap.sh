@@ -23,6 +23,13 @@ sudo mkdir -p "$BOOTSTRAP_ROOT"
 sudo chown "$USER_NAME:$USER_NAME" "$BOOTSTRAP_ROOT"
 
 log "Installing base packages"
+# First boot races apt-daily (and the dotfiles' own apt calls race each other):
+# make every apt run on this machine wait for the dpkg lock instead of failing.
+printf 'DPkg::Lock::Timeout "900";\n' | sudo tee /etc/apt/apt.conf.d/90sysinit-lock-wait >/dev/null
+# Finish a dpkg run cut short by a reboot, or every apt call below fails.
+if [[ -n "$(sudo dpkg --audit)" ]]; then
+  sudo dpkg --configure -a
+fi
 sudo apt-get update
 sudo apt-get install -y \
   ca-certificates \
@@ -90,8 +97,28 @@ if [[ ! -x "$USER_HOME/.local/bin/mise" ]]; then
   rm -rf "$tmp_dir"
 fi
 
-log "Installing uv and chezmoi"
-env PATH="$USER_HOME/.local/bin:$PATH" "$USER_HOME/.local/bin/mise" use --global --yes uv chezmoi
+log "Installing uv"
+env PATH="$USER_HOME/.local/bin:$PATH" "$USER_HOME/.local/bin/mise" use --global --yes uv
+
+# Native binary on the system PATH (Debian only packages chezmoi from forky on).
+log "Installing chezmoi"
+if ! command -v chezmoi >/dev/null 2>&1; then
+  curl -fsSL https://get.chezmoi.io | sudo sh -s -- -b /usr/local/bin
+fi
+
+if [[ -n "${DOTFILES_REPO:-}" ]]; then
+  log "Applying dotfiles from ${DOTFILES_REPO}"
+  # Unattended: the desktop answer is pre-seeded in chezmoi.toml; any other prompt takes its default.
+  env PATH="$USER_HOME/.local/bin:$USER_HOME/.local/share/mise/shims:$PATH" \
+    chezmoi init --apply --force --no-tty --promptDefaults "$DOTFILES_REPO"
+fi
 
 log "Completing bootstrap"
 touch "$BOOTSTRAP_SENTINEL"
+sudo rm -f /etc/issue.d/sysinit.issue
+
+if [[ -n "${DOTFILES_REPO:-}" ]]; then
+  # Boot into the configured desktop (login manager, docker group) instead of the tty left from first boot.
+  log "Rebooting into the configured system"
+  sudo systemctl reboot --no-block
+fi

@@ -41,7 +41,10 @@ download_and_verify_iso() {
   ISO_FILE="${iso_info%|*}"
   EXPECTED_SHA="${iso_info#*|}"
   ISO_DOWNLOAD="$PROJECT_DIR/$ISO_FILE"
-  OUTPUT_ISO="${OUTPUT_ISO:-$PROJECT_DIR/${ISO_FILE/-amd64-netinst/-sysinit}}"
+  # The dotfiles variant gets its own name so it never overwrites (or passes for) the base ISO.
+  local variant=sysinit
+  [[ -n "${DOTFILES_REPO:-}" ]] && variant=dotfiles
+  OUTPUT_ISO="${OUTPUT_ISO:-$PROJECT_DIR/${ISO_FILE/-amd64-netinst/-$variant}}"
 
   if [[ ! -f "$ISO_DOWNLOAD" ]]; then
     echo "Downloading $ISO_FILE ..."
@@ -82,7 +85,7 @@ create_preseed_config() {
   # The preseed late_command copies these from /cdrom/sysinit/ into the target;
   # no cloud-init on installed hardware.
   echo "Rendering first-boot files ..."
-  render_iso_seed_files "$SEED_DIR" "$ISO_EXTRACT/sysinit" "$USER_NAME"
+  render_iso_seed_files "$SEED_DIR" "$ISO_EXTRACT/sysinit" "$USER_NAME" "${DOTFILES_REPO:-}"
 }
 
 # ---------------------------------------------------------------------------
@@ -189,7 +192,9 @@ configure_bootloaders() {
       if (( unattended )); then
         params="auto=true priority=critical preseed/file=/preseed-$net-$part.cfg quiet"
       else
-        params="priority=high preseed/file=/preseed-$net-$part.cfg"
+        # The preseed file loads after language/keyboard are asked; only auto mode
+        # defers them, so answer them on the cmdline for these interactive entries.
+        params="priority=high locale=en_US.UTF-8 keymap=us preseed/file=/preseed-$net-$part.cfg"
       fi
       # sysinit_desktop=i3 switches the preseed to trixie (see preseed/early_command).
       id="$net-$part"

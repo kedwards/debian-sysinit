@@ -118,6 +118,7 @@ render_cloud_init_user_data() {
   local username="$3"
   local user_password="$4"
   local ssh_pubkey="$5"
+  local dotfiles_repo="${6:-}"
 
   local hashed_password
   hashed_password="$(openssl passwd -6 "$user_password")"
@@ -142,6 +143,7 @@ render_cloud_init_user_data() {
         -e "s|@@SSH_PUBKEY@@|$ssh_pubkey|g" \
         -e "s|@@USER_PASSWORD@@|$user_password|g" \
         -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
+        -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
         > "$output_path"
 }
 
@@ -151,10 +153,11 @@ render_iso_seed_files() {
   local seed_dir="$1"
   local output_dir="$2"
   local username="$3"
+  local dotfiles_repo="${4:-}"
 
   mkdir -p "$output_dir"
   cp "$seed_dir/bootstrap.sh" "$seed_dir/resolved-fallback-dns.conf" "$output_dir/"
-  sed "s|@@USERNAME@@|$username|g" "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
+  sed -e "s|@@USERNAME@@|$username|g" -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
 }
 
 write_cloud_init_meta_data() {
@@ -260,6 +263,8 @@ render_preseed_variants() {
     {
       printf 'd-i netcfg/choose_interface select auto\n'
       printf 'd-i netcfg/disable_dhcp boolean false\n'
+      # netcfg first asks this scan-list question (no default); only "manual" makes it read wireless_essid.
+      printf 'd-i netcfg/wireless_show_essids select manual\n'
       printf 'd-i netcfg/wireless_essid string %s\n' "$WIFI_SSID"
       printf 'd-i netcfg/wireless_essid_again string %s\n' "$WIFI_SSID"
       printf 'd-i netcfg/wireless_security_type select wpa\n'

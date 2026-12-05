@@ -260,7 +260,7 @@ run_assertions() {
   assert       "bootstrap sentinel exists"           "test -f /opt/sysinit/.bootstrapped"
   assert       "bootstrap script installed"          "test -x /usr/local/lib/sysinit/bootstrap.sh"
   assert       "mise installed"                      "test -x \$HOME/.local/bin/mise"
-  assert       "chezmoi installed"                   "bash -lc 'CHEZMOI_PATH=\"\$(\"\$HOME\"/.local/bin/mise which chezmoi 2>/dev/null)\" && test -n \"\$CHEZMOI_PATH\" && test -x \"\$CHEZMOI_PATH\"'"
+  assert       "chezmoi installed"                   "test -x /usr/local/bin/chezmoi"
   assert       "systemd-resolved active"             "systemctl is-active systemd-resolved"
   assert       "AWS SSM installed"                   "command -v session-manager-plugin >/dev/null 2>&1 || command -v sessionmanagerplugin >/dev/null 2>&1"
   assert       "docker installed"                    "command -v docker >/dev/null 2>&1"

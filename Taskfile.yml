@@ -6,9 +6,8 @@ vars:
   CLOUD_BASE_IMAGE: debian-13-generic-amd64.qcow2
   CLOUD_IMAGE: debian-13-generic-sysinit.qcow2
   CLOUD_SEED_ISO: debian-13-generic-sysinit-seed.iso
-  # iso:test and manual-test install to a virtio disk, so they need their own
-  # ISO built with DISK=/dev/vda; keeping it separate stops them reusing a
-  # hardware ISO whose preseed targets a disk the VM doesn't have.
+  # iso:test and manual-test install to a virtio disk, so they build their own
+  # throwaway ISO with DISK=/dev/vda (never the hardware ISO) and delete it after.
   TEST_ISO_FILE: debian-sysinit-test-vda.iso
 
   # Default user credentials
@@ -40,6 +39,10 @@ vars:
   # wireless install. Credentials are stored in plain text in the ISO.
   WIFI_SSID: '{{.WIFI_SSID | default ""}}'
   WIFI_PSK: '{{.WIFI_PSK | default ""}}'
+
+  # Optional: chezmoi repo applied unattended on first boot (after the base
+  # bootstrap), e.g. "kedwards/dotfiles". Empty leaves `chezmoi init` to you.
+  DOTFILES_REPO: '{{.DOTFILES_REPO | default ""}}'
 
 env:
   SSH_KEY_OP_ITEM: "{{.SSH_KEY_OP_ITEM}}"
@@ -81,15 +84,8 @@ tasks:
     deps: [sysinit-builder]
     vars:
       OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
-    # Rebuild when any input changes, not only when the ISO is missing: a stale
-    # ISO made iso:test pass against an old preseed.
-    sources:
-      - preseed.cfg.tmpl
-      - seed/**/*
-      - scripts/build.sh
-      - scripts/lib/common.sh
-    generates:
-      - '{{if .OUTPUT_ISO}}{{.OUTPUT_ISO}}{{else}}debian-*-sysinit.iso{{end}}'
+    # Always rebuild: Task's fingerprint covers files only, so a change to DISK,
+    # WIFI_*, USER_* or DOTFILES_REPO would otherwise reuse a stale ISO.
     env:
       OUTPUT_ISO: '{{if .OUTPUT_ISO}}/workspace/{{.OUTPUT_ISO}}{{end}}'
       DISK: "{{.DISK}}"
@@ -97,8 +93,16 @@ tasks:
       USER_PASSWORD: "{{.USER_PASSWORD}}"
       WIFI_SSID: "{{.WIFI_SSID}}"
       WIFI_PSK: "{{.WIFI_PSK}}"
+      DOTFILES_REPO: "{{.DOTFILES_REPO}}"
     cmds:
       - '{{.CONTAINER_RUN}} --pubkey bash scripts/build.sh'
+
+  iso:build:dotfiles:
+    desc: Build a personal ISO whose first boot also applies your chezmoi dotfiles (Hyprland desktop, fully configured)
+    cmds:
+      - task: iso:build
+        vars:
+          DOTFILES_REPO: '{{if .DOTFILES_REPO}}{{.DOTFILES_REPO}}{{else}}kedwards/dotfiles{{end}}'
 
   iso:test:
     desc: Run the automated installer ISO test suite inside the workspace container (builds with DISK=/dev/vda)
@@ -116,6 +120,7 @@ tasks:
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
       KEEP_TEST_DISK: "{{.KEEP_TEST_DISK}}"
     cmds:
+      - defer: rm -f {{.TEST_ISO_FILE}}
       - '{{.CONTAINER_RUN}} --agent bash scripts/test.sh'
 
   manual-test:
@@ -131,19 +136,19 @@ tasks:
       SSH_USER: "{{.USER_NAME}}"
       QEMU_DISPLAY: "gtk"
     cmds:
+      - defer: rm -f {{.TEST_ISO_FILE}} {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}}
       - bash scripts/manual-test.sh
 
   cloud:build:
     desc: Build the Debian cloud image overlay and NoCloud seed ISO inside the workspace container
     deps: [sysinit-builder]
-    status:
-      - test -f {{.CLOUD_IMAGE}}
-      - test -f {{.CLOUD_SEED_ISO}}
+    # Always rebuild (like iso:build): cheap, and the seed must match current inputs.
     env:
       USER_NAME: "{{.USER_NAME}}"
       USER_PASSWORD: "{{.USER_PASSWORD}}"
       OUTPUT_IMAGE: "{{.CLOUD_IMAGE}}"
       OUTPUT_SEED: "{{.CLOUD_SEED_ISO}}"
+      DOTFILES_REPO: "{{.DOTFILES_REPO}}"
     cmds:
       - '{{.CONTAINER_RUN}} --pubkey bash scripts/build-image.sh'
 
@@ -191,6 +196,6 @@ tasks:
   clean:
     desc: Remove generated ISO, image, and local test disk artifacts
     cmds:
-      - rm -f debian-*-sysinit.iso {{.TEST_ISO_FILE}} debian-*-sysinit.qcow2 {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}} {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
+      - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso {{.TEST_ISO_FILE}} debian-*-sysinit.qcow2 {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}} {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
 
 

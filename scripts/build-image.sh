@@ -65,7 +65,7 @@ create_seed_iso() {
   ssh_pubkey="$(resolve_ssh_pubkey)"
   [[ -n "$ssh_pubkey" ]] || { echo "ERROR: No SSH public key found (checked ~/.ssh/ and 1Password agent)"; exit 1; }
 
-  render_cloud_init_user_data "$SEED_TEMPLATE" "$user_data" "$USER_NAME" "$USER_PASSWORD" "$ssh_pubkey"
+  render_cloud_init_user_data "$SEED_TEMPLATE" "$user_data" "$USER_NAME" "$USER_PASSWORD" "$ssh_pubkey" "${DOTFILES_REPO:-}"
   write_cloud_init_meta_data "$meta_data" "debian-sysinit"
 
   cloud-localds "$WORK_DIR/seed.iso" "$user_data" "$meta_data"

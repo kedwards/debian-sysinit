@@ -13,7 +13,7 @@ Both workflows are intended for local QEMU-based validation and rely on the same
 - `preseed.cfg.tmpl` — the unattended Debian installer template used by the ISO flow
 - `seed/user-data` — cloud-init template used by the cloud-image flow
 - `seed/sysinit-bootstrap.service`, `seed/resolved-fallback-dns.conf` — first-boot unit and DNS fallback, shared by both flows
-- `seed/bootstrap.sh` — Debian-only headless bootstrap (packages, Docker, AWS SSM plugin, mise + uv + chezmoi).
+- `seed/bootstrap.sh` — Debian-only headless bootstrap (packages, Docker, AWS SSM plugin, mise + uv, chezmoi in /usr/local/bin; with `DOTFILES_REPO` set it also applies the dotfiles and reboots).
   It is inlined into `seed/user-data` at render time (as are the other seed files), copied into the target by the ISO install,
   and can also be run on its own on a stock Debian install
   (see below). chezmoi installs the mise tools, and the i3 desktop and GUI apps when `enable_desktop` is on.
@@ -174,6 +174,19 @@ or:
 bash scripts/build.sh
 ```
 
+### Build a personal, fully configured ISO
+
+```bash path=null start=null
+USER_NAME=kedwards USER_PASSWORD='...' task iso:build:dotfiles   # writes debian-13.x.y-dotfiles.iso
+```
+
+Same installer and boot menu, but the first-boot service also runs
+`chezmoi init --apply --promptDefaults $DOTFILES_REPO` (default `kedwards/dotfiles`) after the base bootstrap,
+so the desktop picked in the boot menu is installed and configured without you doing anything. The first boot
+runs in the background after boot (the login screen says so until it finishes), then reboots into the desktop.
+Don't force a reboot while it runs; if one happens anyway, the next boot repairs dpkg and resumes.
+`DOTFILES_REPO` also works on `task iso:build`, `task cloud:build`, and a standalone `bootstrap.sh` run.
+
 ### Render and verify the preseed files
 
 ```bash path=null start=null
@@ -283,7 +296,7 @@ USER_NAME=alice OUTPUT_IMAGE=./custom-cloud.qcow2 OUTPUT_SEED=./custom-seed.iso 
 Typical generated files in the repository root:
 
 - upstream Debian netinst ISO, for example `debian-13.4.0-amd64-netinst.iso`
-- custom installer ISO, for example `debian-13.4.0-sysinit.iso`
+- custom installer ISO, for example `debian-13.4.0-sysinit.iso` (`debian-13.4.0-dotfiles.iso` when `DOTFILES_REPO` is set)
 - installer test disk, for example `debian-13.4.0-sysinit.qcow2`
 - upstream Debian cloud image, `debian-13-generic-amd64.qcow2`
 - custom cloud overlay, `debian-13-generic-sysinit.qcow2`

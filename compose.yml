@@ -17,6 +17,7 @@ services:
       CLOUDINIT_TIMEOUT: ${CLOUDINIT_TIMEOUT:-}
       HOME: /tmp/sysinit-home
       DISK: ${DISK:-/dev/nvme0n1}
+      DOTFILES_REPO: ${DOTFILES_REPO:-}
       IMAGE: ${IMAGE:-}
       INSTALL_TIMEOUT: ${INSTALL_TIMEOUT:-}
       KEEP_TEST_DISK: ${KEEP_TEST_DISK:-0}

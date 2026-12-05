@@ -1,6 +1,8 @@
 [Unit]
 Description=Sysinit Bootstrap
-After=network-online.target nss-lookup.target
+# Run after boot completes: package postinsts call `systemctl start`, and those
+# jobs deadlock if boot (multi-user.target) is itself waiting on this unit.
+After=network-online.target nss-lookup.target multi-user.target
 Wants=network-online.target nss-lookup.target
 ConditionPathExists=!/opt/sysinit/.bootstrapped
 StartLimitIntervalSec=600
@@ -12,12 +14,13 @@ RemainAfterExit=yes
 User=@@USERNAME@@
 Group=@@USERNAME@@
 Environment=HOME=/home/@@USERNAME@@
+Environment=DOTFILES_REPO=@@DOTFILES_REPO@@
 WorkingDirectory=/home/@@USERNAME@@
 ExecStart=/usr/local/lib/sysinit/bootstrap.sh
 Restart=on-failure
 RestartSec=15
-StandardOutput=journal
-StandardError=journal
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
