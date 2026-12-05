@@ -50,12 +50,14 @@ d-i pkgsel/include string \
   curl \
   git \
   gnupg \
-  cloud-init \
   qemu-guest-agent
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
 ### ---------- Late commands ----------
+# First boot without cloud-init: copy the bootstrap files rendered into /cdrom/sysinit/
+# and enable the service. systemd-resolved goes in last because installing it points
+# /etc/resolv.conf at a stub that only exists once the system boots.
 d-i preseed/late_command string \
     in-target sed -i '/cdrom/d' /etc/apt/sources.list; \
     in-target systemctl enable ssh; \
@@ -69,10 +71,15 @@ d-i preseed/late_command string \
     in-target chmod 600 /home/@@USER_NAME@@/.ssh/authorized_keys; \
     in-target sh -c "printf '@@USER_NAME@@ ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/@@USER_NAME@@"; \
     in-target chmod 0440 /etc/sudoers.d/@@USER_NAME@@; \
-    in-target mkdir -p /var/lib/cloud/seed/nocloud; \
-    in-target sh -c "printf 'instance-id: iid-sysinit\nlocal-hostname: debian\n' > /var/lib/cloud/seed/nocloud/meta-data"; \
-    cp /cdrom/sysinit-user-data /target/var/lib/cloud/seed/nocloud/user-data; \
-    in-target sh -c "printf 'datasource_list: [NoCloud, None]\n' > /etc/cloud/cloud.cfg.d/99-sysinit.cfg"
+    mkdir -p /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d; \
+    cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh; \
+    cp /cdrom/sysinit/sysinit-bootstrap.service /target/etc/systemd/system/sysinit-bootstrap.service; \
+    cp /cdrom/sysinit/resolved-fallback-dns.conf /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \
+    chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh; \
+    chmod 0644 /target/etc/systemd/system/sysinit-bootstrap.service /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \
+    in-target apt-get install -y systemd-resolved; \
+    in-target ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf; \
+    in-target systemctl enable systemd-resolved.service sysinit-bootstrap.service
 
 ### ---------- Finish ----------
 d-i finish-install/reboot_in_progress note

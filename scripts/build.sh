@@ -20,7 +20,7 @@ DISK="${DISK:-/dev/nvme0n1}"
 ISOARCH="amd64"
 BASE_URL="https://cdimage.debian.org/debian-cd/current/$ISOARCH/iso-cd"
 PRESEED_TEMPLATE="$PROJECT_DIR/preseed.cfg.tmpl"
-SEED_TEMPLATE="$PROJECT_DIR/seed/user-data"
+SEED_DIR="$PROJECT_DIR/seed"
 WORK_DIR="$(mktemp -d /tmp/debian-iso-build.XXXXXX)"
 ISO_EXTRACT="$WORK_DIR/iso"
 trap 'chmod -R +w "$WORK_DIR" 2>/dev/null; rm -rf "$WORK_DIR"' EXIT
@@ -75,9 +75,10 @@ create_preseed_config() {
   render_preseed_variants "$PRESEED_TEMPLATE" "$WORK_DIR" \
     "$DISK" "$USER_NAME" "$USER_PASSWORD" "$SSH_PUB_KEY"
 
-  echo "Rendering NoCloud user-data ..."
-  render_cloud_init_user_data "$SEED_TEMPLATE" "$WORK_DIR/sysinit-user-data" "$USER_NAME" "$USER_PASSWORD" "$SSH_PUB_KEY"
-  cp "$WORK_DIR/sysinit-user-data" "$ISO_EXTRACT/sysinit-user-data"
+  # The preseed late_command copies these from /cdrom/sysinit/ into the target;
+  # no cloud-init on installed hardware.
+  echo "Rendering first-boot files ..."
+  render_iso_seed_files "$SEED_DIR" "$ISO_EXTRACT/sysinit" "$USER_NAME"
 }
 
 # ---------------------------------------------------------------------------

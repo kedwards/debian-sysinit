@@ -1,0 +1,23 @@
+[Unit]
+Description=Sysinit Bootstrap
+After=network-online.target nss-lookup.target
+Wants=network-online.target nss-lookup.target
+ConditionPathExists=!/opt/sysinit/.bootstrapped
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@@USERNAME@@
+Group=@@USERNAME@@
+Environment=HOME=/home/@@USERNAME@@
+WorkingDirectory=/home/@@USERNAME@@
+ExecStart=/usr/local/lib/sysinit/bootstrap.sh
+Restart=on-failure
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

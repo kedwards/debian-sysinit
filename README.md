@@ -12,14 +12,16 @@ Both workflows are intended for local QEMU-based validation and rely on the same
 - `Taskfile.yml` — convenience tasks for ISO and cloud-image build/test flows
 - `preseed.cfg.tmpl` — the unattended Debian installer template used by the ISO flow
 - `seed/user-data` — cloud-init template used by the cloud-image flow
+- `seed/sysinit-bootstrap.service`, `seed/resolved-fallback-dns.conf` — first-boot unit and DNS fallback, shared by both flows
 - `seed/bootstrap.sh` — Debian-only headless bootstrap (packages, Docker, AWS SSM plugin, mise + uv + chezmoi).
-  It is inlined into `seed/user-data` at render time, and can also be run on its own on a stock Debian install
+  It is inlined into `seed/user-data` at render time (as are the other seed files), copied into the target by the ISO install,
+  and can also be run on its own on a stock Debian install
   (see below). chezmoi installs the mise tools, and the i3 desktop and GUI apps when `enable_desktop` is on.
 - `scripts/build.sh` — downloads, verifies, modifies, and rebuilds the Debian installer ISO
 - `scripts/render-preseed.sh` — renders the preseed variants from the template and checks their
   syntax, without touching the installer ISO
 - `scripts/test.sh` — boots the generated ISO in QEMU and validates the installed system
-  plus first-boot cloud-init and `sysinit` bootstrap behavior
+  plus first-boot `sysinit` bootstrap behavior
 - `scripts/build-image.sh` — downloads the Debian generic cloud image, generates a NoCloud seed ISO, and creates a QCOW2 overlay
 - `scripts/test-image.sh` — boots the cloud image in QEMU and validates the first-boot bootstrap path
 - `scripts/lib/common.sh` — shared SSH key discovery, cloud-init rendering, preseed rendering/verification, and QEMU helper functions
@@ -81,9 +83,11 @@ The custom ISO:
 - rewrites BIOS and UEFI boot entries so the installer runs automatically
 - installs Debian with LVM on the target disk, or alongside an existing OS (see the boot menu)
 - creates a `devops` user by default
-- installs `openssh-server`, `sudo`, `curl`, `git`, `gnupg`, `cloud-init`, and `qemu-guest-agent`
+- installs `openssh-server`, `sudo`, `curl`, `git`, `gnupg`, `systemd-resolved`, and `qemu-guest-agent` (no `cloud-init`)
 - injects your SSH public key and enables SSH access
-- seeds local NoCloud data so cloud-init configures and starts `sysinit-bootstrap.service` on first boot
+- copies `bootstrap.sh`, `sysinit-bootstrap.service` and the DNS fallback from `/cdrom/sysinit/` in its `late_command`
+  and enables the service, so it runs on first boot. No cloud-init on installed hardware: it would rewrite the
+  network config on every boot (`/etc/network/interfaces.d/50-cloud-init`) and keep NetworkManager off the ethernet port
 
 ### Cloud image workflow
 
@@ -197,8 +201,8 @@ The ISO test flow now:
 1. installs Debian from the custom ISO
 2. boots the installed disk
 3. waits for SSH
-4. waits for first-boot cloud-init to seed and start `sysinit-bootstrap.service`
-5. asserts bootstrap completion, Docker, `systemd-resolved`, `mise`, `chezmoi`, sudo, and service health
+4. waits for `sysinit-bootstrap.service` to finish on first boot
+5. asserts cloud-init is not installed, bootstrap completion, Docker, `systemd-resolved`, `mise`, `chezmoi`, sudo, and service health
 
 ### Build the cloud image overlay and seed ISO
 
@@ -284,7 +288,7 @@ These artifacts are ignored by git.
 - Both `isolinux` and `grub` configs are rewritten, so the ISO works for BIOS and UEFI boots.
 - The ISO workflow refreshes `md5sum.txt` before packing the final image.
 - The cloud-image workflow uses a QCOW2 overlay backed by the downloaded Debian base image, so repeated tests can start from a clean overlay without duplicating the base image.
-- Both workflows render the same cloud-init `user-data`, so the first-boot bootstrap behavior stays aligned between the ISO and cloud-image paths.
+- Both workflows install the same `seed/` files (`bootstrap.sh`, the bootstrap unit, the DNS fallback): the cloud image through cloud-init `user-data`, the ISO through its `late_command`. Change them in `seed/` and both paths stay aligned.
 
 ## Notes
 

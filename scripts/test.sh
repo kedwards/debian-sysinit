@@ -131,19 +131,6 @@ assert_output() {
   fi
 }
 
-assert_cloud_init_completed() {
-  local rc
-  rc="$(ssh_cmd "cloud-init status --wait >/dev/null 2>&1; printf '%s' \$?" || true)"
-
-  if [[ "$rc" == "0" || "$rc" == "2" ]]; then
-    echo "  PASS: cloud-init completed"
-    PASS=$((PASS + 1))
-  else
-    echo "  FAIL: cloud-init completed (rc=${rc:-<empty>})"
-    FAIL=$((FAIL + 1))
-  fi
-}
-
 # ---------------------------------------------------------------------------
 # Boot QEMU and wait for the installer to complete (QEMU exits on its own
 # because the install image is launched with -no-reboot).
@@ -262,7 +249,7 @@ wait_for_bootstrap() {
 # ---------------------------------------------------------------------------
 run_assertions() {
   echo "Running assertions ..."
-  assert_cloud_init_completed
+  assert       "cloud-init not installed"            "! dpkg -s cloud-init >/dev/null 2>&1"
   assert       "bootstrap sentinel exists"           "test -f /opt/sysinit/.bootstrapped"
   assert       "bootstrap script installed"          "test -x /usr/local/lib/sysinit/bootstrap.sh"
   assert       "mise installed"                      "test -x \$HOME/.local/bin/mise"

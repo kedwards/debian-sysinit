@@ -122,15 +122,19 @@ render_cloud_init_user_data() {
   local hashed_password
   hashed_password="$(openssl passwd -6 "$user_password")"
 
-  local bootstrap_path
-  bootstrap_path="$(dirname "$template_path")/bootstrap.sh"
+  local seed_dir
+  seed_dir="$(dirname "$template_path")"
 
-  # Inline seed/bootstrap.sh at the placeholder, re-indenting it for the YAML block scalar.
-  awk -v script="$bootstrap_path" '
-    match($0, /^ *@@BOOTSTRAP_SH@@$/) {
-      indent = $0; sub(/@@BOOTSTRAP_SH@@$/, "", indent)
-      while ((getline line < script) > 0) print (line == "" ? "" : indent line)
-      close(script); next
+  # Inline seed/<file> at each @@SEED:<file>@@ line, re-indenting it for the YAML
+  # block scalar. A missing file is an error, not an empty block.
+  awk -v dir="$seed_dir" '
+    match($0, /^ *@@SEED:[^@]+@@$/) {
+      indent = $0; sub(/@@SEED:.*$/, "", indent)
+      file = $0; sub(/^ *@@SEED:/, "", file); sub(/@@$/, "", file)
+      path = dir "/" file; n = 0
+      while ((getline line < path) > 0) { n++; print (line == "" ? "" : indent line) }
+      if (n == 0) { print "ERROR: seed file missing or empty: " path > "/dev/stderr"; exit 1 }
+      close(path); next
     }
     { print }
   ' "$template_path" |
@@ -139,6 +143,18 @@ render_cloud_init_user_data() {
         -e "s|@@USER_PASSWORD@@|$user_password|g" \
         -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
         > "$output_path"
+}
+
+# Render the first-boot files the ISO install copies into the target in its
+# late_command (the cloud image gets the same files through user-data).
+render_iso_seed_files() {
+  local seed_dir="$1"
+  local output_dir="$2"
+  local username="$3"
+
+  mkdir -p "$output_dir"
+  cp "$seed_dir/bootstrap.sh" "$seed_dir/resolved-fallback-dns.conf" "$output_dir/"
+  sed "s|@@USERNAME@@|$username|g" "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
 }
 
 write_cloud_init_meta_data() {
