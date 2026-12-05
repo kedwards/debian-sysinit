@@ -81,8 +81,15 @@ tasks:
     deps: [sysinit-builder]
     vars:
       OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
-    status:
-      - '{{if .OUTPUT_ISO}}test -f {{.OUTPUT_ISO}}{{else}}ls debian-*-sysinit.iso >/dev/null 2>&1{{end}}'
+    # Rebuild when any input changes, not only when the ISO is missing: a stale
+    # ISO made iso:test pass against an old preseed.
+    sources:
+      - preseed.cfg.tmpl
+      - seed/**/*
+      - scripts/build.sh
+      - scripts/lib/common.sh
+    generates:
+      - '{{if .OUTPUT_ISO}}{{.OUTPUT_ISO}}{{else}}debian-*-sysinit.iso{{end}}'
     env:
       OUTPUT_ISO: '{{if .OUTPUT_ISO}}/workspace/{{.OUTPUT_ISO}}{{end}}'
       DISK: "{{.DISK}}"

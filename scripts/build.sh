@@ -68,6 +68,10 @@ extract_iso() {
   mkdir -p "$ISO_EXTRACT"
   xorriso -osirrox on -indev "$ISO_DOWNLOAD" -extract / "$ISO_EXTRACT"
   chmod -R +w "$ISO_EXTRACT"
+  # With this marker d-i debootstraps the CD's own release (trixie) and ignores
+  # mirror/suite; without it the base system comes from the mirror in the
+  # preseeded suite (forky, or trixie for the i3 entries).
+  rm -f "$ISO_EXTRACT/.disk/base_installable"
 }
 
 create_preseed_config() {
@@ -139,7 +143,8 @@ print(offset)
 
 # ---------------------------------------------------------------------------
 # Write both isolinux (BIOS) and grub (UEFI) bootloader configs, one entry per
-# network x partitioning variant (see render_preseed_variants).
+# desktop x network x partitioning variant (see render_preseed_variants).
+# Hyprland entries install forky; i3 entries add sysinit_desktop=i3 for trixie.
 #
 # preseed/file=/preseed-<net>-<part>.cfg points to the file inside the initrd.
 # Fully answered variants boot with auto=true + priority=critical and no
@@ -160,7 +165,12 @@ configure_bootloaders() {
   isolinux_cfg=$'default install-wired-disk\ntimeout 50\n'
   grub_cfg=$'set default=0\nset timeout=5\n'
 
-  local part part_label net net_label label params unattended
+  local desktop desktop_label part part_label net net_label label params unattended id
+  for desktop in hyprland i3; do
+  case "$desktop" in
+    hyprland) desktop_label="Hyprland, Debian testing" ;;
+    i3)       desktop_label="i3, Debian stable" ;;
+  esac
   for part in disk free manual; do
     case "$part" in
       disk)   part_label="Install, ERASES WHOLE DISK" ;;
@@ -181,11 +191,17 @@ configure_bootloaders() {
       else
         params="priority=high preseed/file=/preseed-$net-$part.cfg"
       fi
-      label="$part_label ($net_label)"
+      # sysinit_desktop=i3 switches the preseed to trixie (see preseed/early_command).
+      id="$net-$part"
+      if [[ "$desktop" == i3 ]]; then
+        params="$params sysinit_desktop=i3"
+        id="i3-$id"
+      fi
+      label="$desktop_label: $part_label ($net_label)"
 
-      isolinux_cfg+=$'\n'"label install-$net-$part"$'\n'
+      isolinux_cfg+=$'\n'"label install-$id"$'\n'
       isolinux_cfg+="    menu label $label"$'\n'
-      [[ "$net-$part" == wired-disk ]] && isolinux_cfg+=$'    menu default\n'
+      [[ "$id" == wired-disk ]] && isolinux_cfg+=$'    menu default\n'
       isolinux_cfg+=$'    kernel /install.amd/vmlinuz\n'
       isolinux_cfg+="    append vga=788 initrd=/install.amd/initrd.gz $params ---"$'\n'
 
@@ -193,6 +209,7 @@ configure_bootloaders() {
       grub_cfg+="    linux /install.amd/vmlinuz vga=788 $params ---"$'\n'
       grub_cfg+=$'    initrd /install.amd/initrd.gz\n}\n'
     done
+  done
   done
 
   printf '%s' "$isolinux_cfg" > "$ISO_EXTRACT/isolinux/isolinux.cfg"

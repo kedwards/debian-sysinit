@@ -34,7 +34,15 @@ Both workflows are intended for local QEMU-based validation and rely on the same
 
 ### Boot menu
 
-The custom ISO has one entry per partitioning mode and network type:
+The custom ISO has one entry per desktop, partitioning mode and network type. The desktop picks the
+Debian release:
+
+- **Hyprland, Debian testing** (listed first, default) installs forky; Hyprland and Quickshell only exist there.
+- **i3, Debian stable** installs trixie, for when testing is broken. These entries add the boot argument
+  `sysinit_desktop=i3`; you can also add it by hand to any entry (press `e` in GRUB, `Tab` in isolinux).
+
+Either way the matching desktop is written to `~/.config/chezmoi/chezmoi.toml`, so `chezmoi init` doesn't
+ask for it. Within each desktop:
 
 | Partitioning | Ethernet | WiFi |
 |---|---|---|

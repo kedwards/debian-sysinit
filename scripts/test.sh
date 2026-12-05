@@ -16,6 +16,9 @@ SSH_PORT="${SSH_PORT:-2222}"
 SSH_USER="${SSH_USER:-devops}"
 KEEP_TEST_DISK="${KEEP_TEST_DISK:-0}"
 QEMU_DISPLAY="${QEMU_DISPLAY:-none}"
+# What the booted default menu entry should install: forky with Hyprland pre-chosen for chezmoi.
+EXPECT_SUITE="${EXPECT_SUITE:-forky}"
+EXPECT_DESKTOP="${EXPECT_DESKTOP:-hyprland}"
 
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-300}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}"
@@ -250,6 +253,8 @@ wait_for_bootstrap() {
 run_assertions() {
   echo "Running assertions ..."
   assert       "cloud-init not installed"            "! dpkg -s cloud-init >/dev/null 2>&1"
+  assert       "installed suite is ${EXPECT_SUITE}"      "grep -qw ${EXPECT_SUITE} /etc/os-release"
+  assert       "chezmoi desktop is ${EXPECT_DESKTOP}"    "grep -q 'desktop = \"${EXPECT_DESKTOP}\"' ~/.config/chezmoi/chezmoi.toml"
   assert       "bootstrap sentinel exists"           "test -f /opt/sysinit/.bootstrapped"
   assert       "bootstrap script installed"          "test -x /usr/local/lib/sysinit/bootstrap.sh"
   assert       "mise installed"                      "test -x \$HOME/.local/bin/mise"
