@@ -253,6 +253,8 @@ wait_for_bootstrap() {
 run_assertions() {
   echo "Running assertions ..."
   assert       "cloud-init not installed"            "! dpkg -s cloud-init >/dev/null 2>&1"
+  assert       "NetworkManager active"               "systemctl is-active NetworkManager"
+  assert       "interfaces has only loopback"        "! grep -qE '^(auto|allow-hotplug|iface) +[^l]' /etc/network/interfaces"
   assert       "installed suite is ${EXPECT_SUITE}"      "grep -qw ${EXPECT_SUITE} /etc/os-release"
   assert       "chezmoi desktop is ${EXPECT_DESKTOP}"    "grep -q 'desktop = \"${EXPECT_DESKTOP}\"' ~/.config/chezmoi/chezmoi.toml"
   assert       "bootstrap sentinel exists"           "test -f /opt/sysinit/.bootstrapped"

@@ -57,7 +57,12 @@ d-i pkgsel/include string \
   curl \
   git \
   gnupg \
+  network-manager \
   qemu-guest-agent
+# With network-manager installed, d-i's netcfg writes the install-time network
+# (including Wi-Fi and its passphrase) as a NetworkManager connection and leaves
+# only loopback in /etc/network/interfaces; otherwise ifupdown keeps the Wi-Fi
+# and NetworkManager (and the bar's Wi-Fi panel) see it as unmanaged.
 d-i pkgsel/upgrade select none
 popularity-contest popularity-contest/participate boolean false
 
