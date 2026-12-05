@@ -81,7 +81,8 @@ The custom ISO:
 - starts from the current Debian 13 `amd64` netinst image
 - injects the rendered preseed files (one per network x partitioning variant) into the installer initrd
 - rewrites BIOS and UEFI boot entries so the installer runs automatically
-- installs Debian with LVM on the target disk, or alongside an existing OS (see the boot menu)
+- installs Debian testing (forky) with LVM on the target disk, or alongside an existing OS (see the boot menu).
+  The trixie installer is used; only the installed suite is forky, because Hyprland and Quickshell only exist there
 - creates a `devops` user by default
 - installs `openssh-server`, `sudo`, `curl`, `git`, `gnupg`, `systemd-resolved`, and `qemu-guest-agent` (no `cloud-init`)
 - injects your SSH public key and enables SSH access

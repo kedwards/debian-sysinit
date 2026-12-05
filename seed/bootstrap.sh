@@ -48,13 +48,19 @@ fi
 log "Installing Docker"
 if [[ ! -f /etc/apt/sources.list.d/docker.sources ]]; then
   . /etc/os-release
+  docker_suite="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+  # Docker publishes no repo for Debian testing (forky); its stable-release packages run there.
+  if ! curl -fsI "https://download.docker.com/linux/${ID}/dists/${docker_suite}/Release" >/dev/null; then
+    log "Docker has no ${docker_suite} repo; using trixie"
+    docker_suite="trixie" # shortcut: hardcoded stable; bump when Debian releases forky or Docker adds it
+  fi
   sudo install -m 0755 -d /etc/apt/keyrings
   curl -fsSL "https://download.docker.com/linux/${ID}/gpg" | sudo tee /etc/apt/keyrings/docker.asc >/dev/null
   sudo chmod a+r /etc/apt/keyrings/docker.asc
   sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
 Types: deb
 URIs: https://download.docker.com/linux/${ID}
-Suites: ${UBUNTU_CODENAME:-$VERSION_CODENAME}
+Suites: ${docker_suite}
 Components: stable
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF

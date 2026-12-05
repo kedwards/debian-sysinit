@@ -19,7 +19,10 @@ d-i mirror/http/proxy string
 d-i mirror/https/hostname string deb.debian.org
 d-i mirror/https/directory string /debian
 d-i mirror/https/proxy string
-d-i mirror/suite string trixie
+# Install Debian testing (forky) with the stable (trixie) installer: Hyprland and
+# Quickshell only exist in testing. The installer's own components stay on trixie
+# (mirror/udeb/suite defaults to the installer's release).
+d-i mirror/suite string forky
 d-i apt-setup/use_mirror boolean true
 d-i apt-setup/no_mirror boolean false
 d-i apt-setup/cdrom/set-first boolean false
