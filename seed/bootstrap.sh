@@ -17,6 +17,7 @@ BOOTSTRAP_SENTINEL="${BOOTSTRAP_ROOT}/.bootstrapped"
 
 log() {
   printf '[sysinit-bootstrap] %s\n' "$*"
+  if [[ -n "${SPLASH:-}" ]]; then sudo plymouth display-message --text="$*" || true; fi
 }
 
 sudo mkdir -p "$BOOTSTRAP_ROOT"
@@ -31,6 +32,22 @@ if [[ -n "$(sudo dpkg --audit)" ]]; then
   sudo dpkg --configure -a
 fi
 sudo apt-get update
+
+if [[ -n "${DOTFILES_REPO:-}" ]]; then
+  # Fully automated install: cover the console with a splash until the reboot into
+  # the desktop. Started here rather than at boot because boot has finished by now
+  # (this unit runs after multi-user.target).
+  sudo apt-get install -y plymouth plymouth-themes
+  sudo plymouth-set-default-theme bgrt
+  # Without "splash" on the kernel command line plymouthd falls back to text mode,
+  # which just prints the messages; the installed system boots with only "quiet".
+  sudo plymouthd --mode=boot --kernel-command-line="quiet splash"
+  sudo plymouth show-splash
+  SPLASH=1
+  # On failure drop the splash, so the console shows the error and the login prompt.
+  trap 'if [[ $? -ne 0 ]]; then sudo plymouth quit || true; fi' EXIT
+fi
+
 sudo apt-get install -y \
   ca-certificates \
   curl \
