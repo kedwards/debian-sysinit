@@ -11,12 +11,16 @@ RUN apt-get update && \
       cpio \
       curl \
       gzip \
+      isolinux \
       libnss-wrapper \
+      live-build \
       openssh-client \
       openssl \
       python3 \
       qemu-system-x86 \
       qemu-utils \
+      squashfs-tools \
+      syslinux-common \
       xorriso && \
     rm -rf /var/lib/apt/lists/*
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

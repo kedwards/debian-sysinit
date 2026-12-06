@@ -33,7 +33,8 @@ if [[ -n "$(sudo dpkg --audit)" ]]; then
 fi
 sudo apt-get update
 
-if [[ -n "${DOTFILES_REPO:-}" ]]; then
+# SYSINIT_CHROOT=1: baking into a live image chroot (scripts/build-live.sh), so no splash, daemons or reboot.
+if [[ -n "${DOTFILES_REPO:-}" && -z "${SYSINIT_CHROOT:-}" ]]; then
   # Fully automated install: cover the console with a splash until the reboot into
   # the desktop. Started here rather than at boot because boot has finished by now
   # (this unit runs after multi-user.target).
@@ -101,7 +102,7 @@ sudo apt-get install -y \
 sudo groupadd -f docker
 sudo usermod -aG docker "$USER_NAME"
 sudo systemctl enable docker
-sudo systemctl start docker
+[[ -n "${SYSINIT_CHROOT:-}" ]] || sudo systemctl start docker
 
 log "Installing mise"
 if [[ ! -x "$USER_HOME/.local/bin/mise" ]]; then
@@ -134,7 +135,7 @@ log "Completing bootstrap"
 touch "$BOOTSTRAP_SENTINEL"
 sudo rm -f /etc/issue.d/sysinit.issue
 
-if [[ -n "${DOTFILES_REPO:-}" ]]; then
+if [[ -n "${DOTFILES_REPO:-}" && -z "${SYSINIT_CHROOT:-}" ]]; then
   # Boot into the configured desktop (login manager, docker group) instead of the tty left from first boot.
   log "Rebooting into the configured system"
   sudo systemctl reboot --no-block

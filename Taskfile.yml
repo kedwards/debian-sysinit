@@ -193,9 +193,39 @@ tasks:
     cmds:
       - ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {{.SSH_PORT}} {{.USER_NAME}}@{{.SSH_HOST}}
 
+  live:build:
+    desc: Build a bootable Debian testing (forky) Live ISO with Hyprland and baked-in dotfiles
+    deps: [sysinit-builder]
+    # Always rebuild, like iso:build: the dotfiles repo and USER_NAME are not file inputs.
+    env:
+      USER_NAME: "{{.USER_NAME}}"
+      DOTFILES_REPO: '{{if .DOTFILES_REPO}}{{.DOTFILES_REPO}}{{else}}kedwards/dotfiles{{end}}'
+    cmds:
+      - '{{.CONTAINER_RUN}} --root --pubkey bash scripts/build-live.sh'
+
+  live:test:
+    desc: Boot the generated Hyprland Live ISO in QEMU with OpenGL acceleration
+    cmds:
+      - bash scripts/test-live.sh
+
+  live:run:
+    desc: Boot the Hyprland Live ISO interactively with GTK OpenGL display
+    env:
+      QEMU_DISPLAY: gtk
+      KEEP_LIVE_VM: "1"
+    cmds:
+      - bash scripts/test-live.sh
+
+  live:clean:
+    desc: Clean the live-build working directory
+    deps: [sysinit-builder]
+    cmds:
+      # build/live is root-owned (built in the privileged container), so remove it as root there.
+      - '{{.CONTAINER_RUN}} --root rm -rf build/live'
+
   clean:
     desc: Remove generated ISO, image, and local test disk artifacts
     cmds:
-      - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso {{.TEST_ISO_FILE}} debian-*-sysinit.qcow2 {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}} {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
+      - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso debian-*-live.iso {{.TEST_ISO_FILE}} debian-*-sysinit.qcow2 {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}} {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
 
 
