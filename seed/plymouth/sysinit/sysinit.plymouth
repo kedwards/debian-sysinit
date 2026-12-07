@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=sysinit
+Description=debian-sysinit boot splash: splash.png scaled to fill the screen.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/sysinit
+ScriptFile=/usr/share/plymouth/themes/sysinit/sysinit.script
