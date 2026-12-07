@@ -35,6 +35,13 @@ if [[ "${QEMU_DISPLAY}" != "none" ]]; then
   DISPLAY_ARGS=(-display "${QEMU_DISPLAY},gl=on")
 fi
 
+# INSTALL_DISK=path: attach that qcow2 (created at 40G if missing) for "Install sysinit".
+DISK_ARGS=()
+if [[ -n "${INSTALL_DISK:-}" ]]; then
+  [[ -f "${INSTALL_DISK}" ]] || qemu-img create -f qcow2 "${INSTALL_DISK}" 40G
+  DISK_ARGS=(-drive "file=${INSTALL_DISK},if=virtio,format=qcow2")
+fi
+
 echo "[test-live] Booting ${TEST_ISO} (SSH port ${SSH_PORT}, display=${QEMU_DISPLAY})"
 qemu-system-x86_64 \
   -m 8192 \
@@ -45,6 +52,7 @@ qemu-system-x86_64 \
   "${DISPLAY_ARGS[@]}" \
   -netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22" \
   -device virtio-net-pci,netdev=net0 \
+  "${DISK_ARGS[@]}" \
   -cdrom "${TEST_ISO}" &
 QEMU_PID=$!
 

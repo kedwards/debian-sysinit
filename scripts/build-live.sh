@@ -22,6 +22,8 @@ cd "${LIVE_WORK_DIR}"
 # Clean prior chroot, binary and stage stamps (keeps the bootstrap cache); --chroot
 # alone leaves binary_* stamps, so lb skips the binary stage and writes no new ISO.
 lb clean || true
+# lb config keeps options saved by earlier runs; this script writes all of config/ afresh.
+rm -rf config
 
 # noeject: live-tools otherwise waits for ENTER at shutdown, a prompt hidden behind the splash.
 lb config \
@@ -30,17 +32,51 @@ lb config \
   --archive-areas "main contrib non-free non-free-firmware" \
   --bootappend-live "boot=live components username=${USER_NAME} overlay-size=80% quiet splash noeject"
 
-# Boot the default menu entry after 1s; live-build's menus otherwise wait for a keypress.
+# Boot the live entry after 5s; live-build's menus otherwise wait for a keypress.
 # Files under config/bootloaders are layered over live-build's own templates.
 LB_BOOTLOADERS_DIR=/usr/share/live/build/bootloaders
 mkdir -p config/bootloaders/isolinux config/bootloaders/grub-pc
-sed 's/^timeout 0$/timeout 10/' "${LB_BOOTLOADERS_DIR}/isolinux/isolinux.cfg" > config/bootloaders/isolinux/isolinux.cfg
-{ cat "${LB_BOOTLOADERS_DIR}/grub-pc/config.cfg"; echo 'set timeout=1'; } > config/bootloaders/grub-pc/config.cfg
-# Show only the splash image before autoboot: ISOLINUX hides its menu until a key is
-# pressed; the GRUB theme draws no menu, title or help text (keys still work).
-printf 'menu hidden\nmenu autoboot\n' >> config/bootloaders/isolinux/isolinux.cfg
+sed 's/^timeout 0$/timeout 50/' "${LB_BOOTLOADERS_DIR}/isolinux/isolinux.cfg" > config/bootloaders/isolinux/isolinux.cfg
+{ cat "${LB_BOOTLOADERS_DIR}/grub-pc/config.cfg"; echo 'set timeout=5'; } > config/bootloaders/grub-pc/config.cfg
+printf 'menu autoboot\n' >> config/bootloaders/isolinux/isolinux.cfg
+# "Install sysinit": the live image with sysinit-install.service on tty1 in place of the
+# autologin that would start the desktop there.
+INSTALL_APPEND='@APPEND_LIVE@ sysinit.install systemd.mask=getty@tty1.service'
+sed "/^@LINUX_LIVE@$/a\\
+menuentry \"Install sysinit\" --hotkey=i {\\
+	linux @KERNEL_LIVE@ ${INSTALL_APPEND}\\
+	initrd @INITRD_LIVE@\\
+}" "${LB_BOOTLOADERS_DIR}/grub-pc/grub.cfg" > config/bootloaders/grub-pc/grub.cfg
+{
+  cat "${LB_BOOTLOADERS_DIR}/syslinux_common/live.cfg.in"
+  printf '\nlabel install\n\tmenu label ^Install sysinit\n\tlinux @LINUX@\n\tinitrd @INITRD@\n\tappend %s\n' "${INSTALL_APPEND}"
+} > config/bootloaders/isolinux/live.cfg.in
+# GRUB menu below the splash art, styled like the installer ISO's (scripts/build.sh).
 mkdir -p config/bootloaders/grub-pc/live-theme
-printf 'desktop-image: "../splash.png"\ndesktop-color: "#000000"\ntitle-text: ""\n' > config/bootloaders/grub-pc/live-theme/theme.txt
+cat > config/bootloaders/grub-pc/live-theme/theme.txt <<'EOF'
+desktop-image: "../splash.png"
+desktop-color: "#000000"
+title-text: ""
++ boot_menu {
+  left = 6%
+  top = 66%
+  width = 88%
+  height = 26%
+  item_color = "#d9d2f2"
+  selected_item_color = "#f0c96a"
+  item_height = 18
+  item_spacing = 2
+}
++ label {
+  id = "__timeout__"
+  left = 6%
+  top = 94%
+  width = 88%
+  align = "center"
+  color = "#d9d2f2"
+  text = "Booting the highlighted entry in %d seconds"
+}
+EOF
 # Custom boot menu backgrounds; a splash.png here stops live-build rendering its default SVG.
 # Source art: seed/bootloaders/splash-640x480.svg.
 cp "${REPO_ROOT}/seed/bootloaders/splash-640x480.png" config/bootloaders/isolinux/splash.png
@@ -63,6 +99,16 @@ curl
 git
 gnupg
 EOF
+# What sysinit-install needs offline: it unpacks the image and installs GRUB for BIOS and UEFI.
+cat <<'EOF' > config/package-lists/sysinit-install.list.chroot
+squashfs-tools
+parted
+dosfstools
+whiptail
+grub2-common
+grub-pc-bin
+grub-efi-amd64-bin
+EOF
 
 # 2. Stage seed files and skeleton configs
 mkdir -p config/includes.chroot/usr/local/lib/sysinit
@@ -73,6 +119,9 @@ mkdir -p config/includes.chroot/etc/skel/.ssh
 cp "${REPO_ROOT}/seed/bootstrap.sh" config/includes.chroot/usr/local/lib/sysinit/bootstrap.sh
 cp "${REPO_ROOT}/seed/resolved-fallback-dns.conf" config/includes.chroot/etc/systemd/resolved.conf.d/99-qemu-dns.conf
 chmod 0755 config/includes.chroot/usr/local/lib/sysinit/bootstrap.sh
+mkdir -p config/includes.chroot/etc/systemd/system
+install -m 0755 "${REPO_ROOT}/seed/sysinit-install.sh" config/includes.chroot/usr/local/lib/sysinit/sysinit-install.sh
+install -m 0644 "${REPO_ROOT}/seed/sysinit-install.service" config/includes.chroot/etc/systemd/system/sysinit-install.service
 
 # Boot splash theme; bootstrap.sh installs it and the default wallpaper.
 mkdir -p config/includes.chroot/usr/share/plymouth/themes
@@ -144,6 +193,7 @@ LIVECONF
 systemctl enable docker
 systemctl enable systemd-resolved
 systemctl enable ssh
+systemctl enable sysinit-install
 # live-build restores /etc/resolv.conf.orig over /etc/resolv.conf when the chroot stage ends.
 ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf.orig
 EOF

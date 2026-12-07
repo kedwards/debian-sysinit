@@ -1,0 +1,18 @@
+[Unit]
+Description=Install sysinit from the live image to a disk
+# Only from the live ISO's "Install sysinit" boot entry.
+ConditionKernelCommandLine=sysinit.install
+After=systemd-user-sessions.service plymouth-quit-wait.service
+
+[Service]
+Type=idle
+ExecStart=/usr/local/lib/sysinit/sysinit-install.sh
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Environment=TERM=linux
+
+[Install]
+WantedBy=multi-user.target

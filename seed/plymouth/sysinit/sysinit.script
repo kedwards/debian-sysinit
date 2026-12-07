@@ -26,3 +26,14 @@ fun refresh_callback() {
   spinner.SetImage(throbber[Math.Int(tick / 2) % 30]);
 }
 Plymouth.SetRefreshFunction(refresh_callback);
+
+# Progress text (`plymouth display-message`) centred under the spinner.
+message = Sprite();
+message.SetZ(2);
+fun message_callback(text) {
+  text_image = Image.Text(text, 0.85, 0.82, 0.95);
+  message.SetImage(text_image);
+  message.SetX(Window.GetX() + Math.Int((Window.GetWidth() - text_image.GetWidth()) / 2));
+  message.SetY(spinner.GetY() + throbber[0].GetHeight() + 16);
+}
+Plymouth.SetMessageFunction(message_callback);
