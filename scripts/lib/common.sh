@@ -158,6 +158,10 @@ render_iso_seed_files() {
   mkdir -p "$output_dir"
   cp "$seed_dir/bootstrap.sh" "$seed_dir/resolved-fallback-dns.conf" "$output_dir/"
   sed -e "s|@@USERNAME@@|$username|g" -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
+  # Boot splash theme; bootstrap.sh installs it and the default wallpaper when present.
+  mkdir -p "$output_dir/plymouth"
+  cp "$seed_dir"/plymouth/sysinit/* "$output_dir/plymouth/"
+  cp "$seed_dir/bootloaders/splash-1920x1080.png" "$output_dir/plymouth/splash.png"
 }
 
 write_cloud_init_meta_data() {

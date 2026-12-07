@@ -92,6 +92,7 @@ d-i preseed/late_command string \
     mkdir -p /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d; \
     printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue; \
     cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh; \
+    mkdir -p /target/usr/share/plymouth/themes; cp -r /cdrom/sysinit/plymouth /target/usr/share/plymouth/themes/sysinit; \
     cp /cdrom/sysinit/sysinit-bootstrap.service /target/etc/systemd/system/sysinit-bootstrap.service; \
     cp /cdrom/sysinit/resolved-fallback-dns.conf /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \
     chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh; \

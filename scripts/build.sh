@@ -164,9 +164,49 @@ configure_bootloaders() {
   local wifi_label="WiFi"
   [[ -n "${WIFI_SSID:-}" ]] && wifi_label="WiFi, baked-in network"
 
+  # Menus over the sysinit art (seed/bootloaders), placed below the artwork.
+  cp "$SEED_DIR/bootloaders/splash-640x480.png" "$ISO_EXTRACT/isolinux/splash.png"
+  mkdir -p "$ISO_EXTRACT/boot/grub/sysinit"
+  cp "$SEED_DIR/bootloaders/splash-1920x1080.png" "$ISO_EXTRACT/boot/grub/sysinit/splash.png"
+  cat > "$ISO_EXTRACT/boot/grub/sysinit/theme.txt" <<'EOF'
+desktop-image: "splash.png"
+title-text: ""
++ boot_menu {
+  left = 6%
+  top = 66%
+  width = 88%
+  height = 26%
+  item_color = "#d9d2f2"
+  selected_item_color = "#f0c96a"
+  item_height = 18
+  item_spacing = 2
+}
++ label {
+  id = "__timeout__"
+  left = 6%
+  top = 94%
+  width = 88%
+  align = "center"
+  color = "#d9d2f2"
+  text = "Installing the highlighted entry in %d seconds"
+}
+EOF
+
   local isolinux_cfg grub_cfg
-  isolinux_cfg=$'default install-wired-disk\ntimeout 50\n'
-  grub_cfg=$'set default=0\nset timeout=5\n'
+  isolinux_cfg=$'ui vesamenu.c32\ndefault install-wired-disk\ntimeout 50\n'
+  isolinux_cfg+=$'menu background splash.png\nmenu vshift 19\nmenu rows 7\nmenu margin 1\n'
+  isolinux_cfg+=$'menu timeoutrow 28\nmenu tabmsgrow 29\nmenu cmdlinerow 28\n'
+  isolinux_cfg+=$'menu color border * #00000000 #00000000 none\n'
+  isolinux_cfg+=$'menu color unsel * #ffd9d2f2 #00000000 none\n'
+  isolinux_cfg+=$'menu color sel * #fff0c96a #80000000 none\n'
+  isolinux_cfg+=$'menu color timeout_msg * #ffd9d2f2 #00000000 none\n'
+  isolinux_cfg+=$'menu color timeout * #ffffffff #00000000 none\n'
+  isolinux_cfg+=$'menu color tabmsg * #ffd9d2f2 #00000000 none\n'
+  # Without the font (or gfxterm) GRUB keeps its plain text menu.
+  grub_cfg=$'if loadfont $prefix/font.pf2; then\n'
+  grub_cfg+=$'  set gfxmode=auto\n  insmod efi_gop\n  insmod efi_uga\n  insmod video_bochs\n  insmod video_cirrus\n'
+  grub_cfg+=$'  insmod gfxterm\n  insmod png\n  terminal_output gfxterm\n  set theme=$prefix/sysinit/theme.txt\nfi\n'
+  grub_cfg+=$'set default=0\nset timeout=5\n'
 
   local desktop desktop_label part part_label net net_label label params unattended id
   for desktop in hyprland i3; do

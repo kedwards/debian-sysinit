@@ -74,23 +74,10 @@ cp "${REPO_ROOT}/seed/bootstrap.sh" config/includes.chroot/usr/local/lib/sysinit
 cp "${REPO_ROOT}/seed/resolved-fallback-dns.conf" config/includes.chroot/etc/systemd/resolved.conf.d/99-qemu-dns.conf
 chmod 0755 config/includes.chroot/usr/local/lib/sysinit/bootstrap.sh
 
-# Boot splash: custom theme, kept up until the greeter takes the screen.
-mkdir -p config/includes.chroot/usr/share/plymouth/themes config/includes.chroot/etc/systemd/system/greetd.service.d
+# Boot splash theme; bootstrap.sh installs it and the default wallpaper.
+mkdir -p config/includes.chroot/usr/share/plymouth/themes
 cp -r "${REPO_ROOT}/seed/plymouth/sysinit" config/includes.chroot/usr/share/plymouth/themes/
 cp "${REPO_ROOT}/seed/bootloaders/splash-1920x1080.png" config/includes.chroot/usr/share/plymouth/themes/sysinit/splash.png
-cat <<'EOF' > config/includes.chroot/etc/systemd/system/greetd.service.d/plymouth.conf
-# Like gdm: start under the splash and quit it ourselves, so no text console shows
-# between the splash and the greeter. The packaged unit's After=plymouth-quit-wait.service
-# is dropped by the build hook (drop-ins cannot remove ordering).
-[Unit]
-After=plymouth-start.service
-Conflicts=plymouth-quit.service
-OnFailure=plymouth-quit.service
-
-[Service]
-ExecStartPre=-/usr/bin/plymouth deactivate
-ExecStartPost=-/usr/bin/plymouth quit --retain-splash
-EOF
 
 # Pre-seed chezmoi for Hyprland
 cat <<'EOF' > config/includes.chroot/etc/skel/.config/chezmoi/chezmoi.toml
@@ -143,19 +130,9 @@ pkill -9 -u "$TARGET_USER" || true
 
 userdel -r "$TARGET_USER"
 
-# Default desktop and lock-screen wallpaper: the splash art at the paths the dotfiles read.
-# Copies, not symlinks: adduser skips skel symlinks that point outside /etc/skel ("Unsafe symlink").
-mkdir -p /etc/skel/.local/state
-cp /usr/share/plymouth/themes/sysinit/splash.png /etc/skel/.local/state/wallpaper
-cp /usr/share/plymouth/themes/sysinit/splash.png /etc/skel/.local/state/lock-wallpaper
-
-# Spinner frames for the splash script; -R rebuilds the initramfs so the splash shows from early boot.
-cp /usr/share/plymouth/themes/spinner/throbber-*.png /usr/share/plymouth/themes/sysinit/
-plymouth-set-default-theme -R sysinit
-# greetd quits the splash itself (greetd.service.d/plymouth.conf); waiting for plymouth-quit-wait would deadlock.
-if [[ -f /usr/lib/systemd/system/greetd.service ]]; then
-  sed 's/ *plymouth-quit-wait\.service//' /usr/lib/systemd/system/greetd.service > /etc/systemd/system/greetd.service
-fi
+# live-config logs the user in on tty1, where the dotfiles start Hyprland; the dotfiles'
+# greetd greeter on VT 7 would take the screen from that session.
+systemctl disable greetd || true
 
 # Add live user to docker group on boot
 mkdir -p /etc/live/config.conf.d

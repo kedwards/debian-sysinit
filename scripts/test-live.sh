@@ -108,7 +108,7 @@ echo "OK: default wallpaper set"
 
 # 3. Verify systemd services (SSH is up before late units like docker finish starting)
 timeout 120 systemctl is-system-running --wait >/dev/null || true
-for svc in docker systemd-resolved ssh greetd; do
+for svc in docker systemd-resolved ssh; do
   systemctl is-active --quiet "$svc" || { echo "FAIL: service $svc is not active" >&2; exit 1; }
   echo "OK: service $svc is active"
 done

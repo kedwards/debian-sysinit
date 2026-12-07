@@ -33,13 +33,27 @@ if [[ -n "$(sudo dpkg --audit)" ]]; then
 fi
 sudo apt-get update
 
+# The sysinit look, when the image shipped its theme (installer ISO late_command, live build):
+# boot splash, and the same art as the default desktop and lock-screen wallpaper.
+SYSINIT_THEME=/usr/share/plymouth/themes/sysinit
+if [[ -f "$SYSINIT_THEME/splash.png" ]]; then
+  sudo apt-get install -y plymouth plymouth-themes
+  sudo cp /usr/share/plymouth/themes/spinner/throbber-*.png "$SYSINIT_THEME/"
+  sudo plymouth-set-default-theme sysinit
+  # Paths the dotfiles' `wallpaper` script manages; real files (adduser skips skel symlinks).
+  mkdir -p "$USER_HOME/.local/state"
+  for f in wallpaper lock-wallpaper; do
+    [[ -e "$USER_HOME/.local/state/$f" ]] || cp "$SYSINIT_THEME/splash.png" "$USER_HOME/.local/state/$f"
+  done
+fi
+
 # SYSINIT_CHROOT=1: baking into a live image chroot (scripts/build-live.sh), so no splash, daemons or reboot.
 if [[ -n "${DOTFILES_REPO:-}" && -z "${SYSINIT_CHROOT:-}" ]]; then
   # Fully automated install: cover the console with a splash until the reboot into
   # the desktop. Started here rather than at boot because boot has finished by now
   # (this unit runs after multi-user.target).
   sudo apt-get install -y plymouth plymouth-themes
-  sudo plymouth-set-default-theme bgrt
+  [[ -f "$SYSINIT_THEME/splash.png" ]] || sudo plymouth-set-default-theme bgrt
   # Without "splash" on the kernel command line plymouthd falls back to text mode,
   # which just prints the messages; the installed system boots with only "quiet".
   sudo plymouthd --mode=boot --kernel-command-line="quiet splash"
@@ -129,6 +143,17 @@ if [[ -n "${DOTFILES_REPO:-}" ]]; then
   # Unattended: the desktop answer is pre-seeded in chezmoi.toml; any other prompt takes its default.
   env PATH="$USER_HOME/.local/bin:$USER_HOME/.local/share/mise/shims:$PATH" \
     chezmoi init --apply --force --no-tty --promptDefaults "$DOTFILES_REPO"
+fi
+
+if [[ -f "$SYSINIT_THEME/splash.png" ]]; then
+  log "Enabling the boot splash"
+  # Theme into the initramfs so the splash shows from early boot.
+  sudo update-initramfs -u
+  # Installed systems boot with just "quiet"; the live image sets its own kernel command line.
+  if [[ -z "${SYSINIT_CHROOT:-}" && -f /etc/default/grub ]] && ! grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=.*splash' /etc/default/grub; then
+    sudo sed -i -E 's/^(GRUB_CMDLINE_LINUX_DEFAULT="[^"]*)"/\1 splash"/' /etc/default/grub
+    sudo update-grub
+  fi
 fi
 
 log "Completing bootstrap"
