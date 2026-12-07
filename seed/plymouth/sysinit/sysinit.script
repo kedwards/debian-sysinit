@@ -1,0 +1,28 @@
+# Fill the screen with splash.png (copied in from seed/bootloaders at build time),
+# scaling to cover and centring so the artwork keeps its aspect ratio.
+image = Image("splash.png");
+scale = Math.Max(Window.GetWidth() / image.GetWidth(), Window.GetHeight() / image.GetHeight());
+scaled = image.Scale(Math.Int(image.GetWidth() * scale), Math.Int(image.GetHeight() * scale));
+splash = Sprite(scaled);
+splash.SetX(Window.GetX() + Math.Int((Window.GetWidth() - scaled.GetWidth()) / 2));
+splash.SetY(Window.GetY() + Math.Int((Window.GetHeight() - scaled.GetHeight()) / 2));
+splash.SetZ(0);
+
+# Small spinner below the artwork so a slow boot doesn't look frozen.
+# Frames are Debian's spinner theme throbber, copied in by the build hook.
+for (i = 0; i < 30; i++) {
+  n = i + 1;
+  if (n < 10) throbber[i] = Image("throbber-000" + n + ".png");
+  else throbber[i] = Image("throbber-00" + n + ".png");
+}
+spinner = Sprite(throbber[0]);
+spinner.SetX(Window.GetX() + Math.Int((Window.GetWidth() - throbber[0].GetWidth()) / 2));
+spinner.SetY(Window.GetY() + Math.Int(Window.GetHeight() * 0.8));
+spinner.SetZ(1);
+
+tick = 0;
+fun refresh_callback() {
+  tick = tick + 1;
+  spinner.SetImage(throbber[Math.Int(tick / 2) % 30]);
+}
+Plymouth.SetRefreshFunction(refresh_callback);

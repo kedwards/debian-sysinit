@@ -99,8 +99,16 @@ echo "OK: passwordless sudo works"
 id -nG | grep -qw docker || { echo "FAIL: user not in docker group" >&2; exit 1; }
 echo "OK: user is in docker group"
 
-# 3. Verify systemd services
-for svc in docker systemd-resolved ssh; do
+# Boot splash configured
+grep -qw splash /proc/cmdline || { echo "FAIL: 'splash' missing from kernel command line" >&2; exit 1; }
+[[ "$(/usr/sbin/plymouth-set-default-theme)" == sysinit ]] || { echo "FAIL: plymouth theme is not sysinit" >&2; exit 1; }
+echo "OK: sysinit boot splash configured"
+[[ -f ~/.local/state/wallpaper ]] || { echo "FAIL: default wallpaper missing" >&2; exit 1; }
+echo "OK: default wallpaper set"
+
+# 3. Verify systemd services (SSH is up before late units like docker finish starting)
+timeout 120 systemctl is-system-running --wait >/dev/null || true
+for svc in docker systemd-resolved ssh greetd; do
   systemctl is-active --quiet "$svc" || { echo "FAIL: service $svc is not active" >&2; exit 1; }
   echo "OK: service $svc is active"
 done
@@ -118,9 +126,23 @@ echo "FAIL: Hyprland did not auto-start on TTY1" >&2
 exit 1
 EOF
 
-echo "[test-live] All assertions passed!"
-
 if [[ "${KEEP_LIVE_VM}" == "1" ]]; then
+  echo "[test-live] All assertions passed!"
   echo "[test-live] KEEP_LIVE_VM=1 set; leaving QEMU running (Ctrl+C to exit)..."
   wait "${QEMU_PID}"
+  exit 0
 fi
+
+# Shutdown must not hang (e.g. on live-tools' "remove the medium and press ENTER").
+echo "[test-live] Powering off..."
+ssh "${SSH_OPTS[@]}" "${USER_NAME}@localhost" "sudo systemctl poweroff" || true
+for _ in $(seq 1 60); do
+  kill -0 "${QEMU_PID}" 2>/dev/null || break
+  sleep 1
+done
+if kill -0 "${QEMU_PID}" 2>/dev/null; then
+  echo "FAIL: VM did not power off within 60s" >&2
+  exit 1
+fi
+echo "OK: VM powered off"
+echo "[test-live] All assertions passed!"
