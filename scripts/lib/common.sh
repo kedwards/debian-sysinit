@@ -41,6 +41,9 @@ start_op_ssh_agent() {
   eval "$agent_env" >/dev/null
   op read "${SSH_KEY_OP_ITEM}/private key?ssh-format=openssh" | ssh-add -q - ||
     { echo "ERROR: failed to load ${SSH_KEY_OP_ITEM} private key into ssh-agent" >&2; return 1; }
+  # This agent holds exactly the item's key, so test scripts should prefer it
+  # over key files in ~/.ssh (see setup_ssh_test_auth).
+  export SSH_AGENT_ONLY=1
 }
 
 stop_op_ssh_agent() {
@@ -48,6 +51,7 @@ stop_op_ssh_agent() {
   ssh-agent -k >/dev/null 2>&1 || true
   rm -rf "$OP_SSH_AGENT_DIR"
   OP_SSH_AGENT_DIR=""
+  SSH_AGENT_ONLY=""
 }
 
 # ---------------------------------------------------------------------------
@@ -89,6 +93,13 @@ setup_ssh_test_auth() {
   SSH_KEY=""
   SSH_AUTH_SOCK_OVERRIDE=""
 
+  # container-run.sh --agent starts an agent holding only SSH_KEY_OP_ITEM's key;
+  # use it even when ~/.ssh also has keys, or the build/test keys disagree.
+  if [[ "${SSH_AGENT_ONLY:-}" == "1" && -S "${SSH_AUTH_SOCK:-}" ]]; then
+    SSH_AUTH_SOCK_OVERRIDE="${SSH_AUTH_SOCK}"
+    return
+  fi
+
   local keyfile
   for keyfile in ~/.ssh/id_ed25519 ~/.ssh/id_rsa ~/.ssh/id_ecdsa; do
     [[ -f "$keyfile" ]] && SSH_KEY="$keyfile" && break
@@ -119,6 +130,9 @@ render_cloud_init_user_data() {
   local user_password="$4"
   local ssh_pubkey="$5"
   local dotfiles_repo="${6:-}"
+  local desktop="${7:-none}"
+  # Debian suite to dist-upgrade the trixie cloud image to before bootstrap (forky for Hyprland), or empty.
+  local upgrade_suite="${8:-}"
 
   local hashed_password
   hashed_password="$(openssl passwd -6 "$user_password")"
@@ -144,11 +158,77 @@ render_cloud_init_user_data() {
         -e "s|@@USER_PASSWORD@@|$user_password|g" \
         -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
         -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
+        -e "s|@@DESKTOP@@|$desktop|g" \
+        -e "s|@@UPGRADE_SUITE@@|$upgrade_suite|g" \
         > "$output_path"
 }
 
+write_cloud_init_meta_data() {
+  local output_path="$1"
+  local hostname="$2"
+
+  cat > "$output_path" <<EOF
+instance-id: iid-$(date +%s)
+local-hostname: $hostname
+EOF
+}
+
+# GRUB menu theme over the sysinit splash, shared by the Debian and Ubuntu ISOs.
+# JPEG: signed UEFI GRUB builds (Debian's at least) have jpeg built in but no png.
+write_grub_theme() {
+  local seed_dir="$1" theme_dir="$2"
+  mkdir -p "$theme_dir"
+  cp "$seed_dir/bootloaders/splash-1920x1080.jpg" "$theme_dir/splash.jpg"
+  cat > "$theme_dir/theme.txt" <<'EOF'
+desktop-image: "splash.jpg"
+title-text: ""
++ boot_menu {
+  left = 6%
+  top = 66%
+  width = 88%
+  height = 26%
+  item_color = "#c9d0e4"
+  selected_item_color = "#ff5c8a"
+  item_height = 18
+  item_spacing = 2
+}
++ label {
+  id = "__timeout__"
+  left = 6%
+  top = 94%
+  width = 88%
+  align = "center"
+  color = "#c9d0e4"
+  text = "Installing the highlighted entry in %d seconds"
+}
+EOF
+}
+
+# GRUB config header: graphical theme when a font loads, then default/timeout.
+# Usage: grub_cfg_header <theme path on the ISO, e.g. /boot/grub/sysinit/theme.txt>
+grub_cfg_header() {
+  # Ubuntu ships the "unicode" font, Debian $prefix/font.pf2. Without either GRUB keeps its text menu.
+  # Missing modules just fail their insmod (signed GRUB builds embed what they have).
+  printf '%s\n' \
+    'if loadfont unicode; then set sysinit_gfx=y; elif loadfont $prefix/font.pf2; then set sysinit_gfx=y; fi' \
+    'if [ x$sysinit_gfx = xy ]; then' \
+    '  set gfxmode=auto' \
+    '  insmod efi_gop' \
+    '  insmod efi_uga' \
+    '  insmod video_bochs' \
+    '  insmod video_cirrus' \
+    '  insmod all_video' \
+    '  insmod gfxterm' \
+    '  insmod jpeg' \
+    '  terminal_output gfxterm' \
+    "  set theme=$1" \
+    'fi' \
+    'set default=0' \
+    'set timeout=5'
+}
+
 # Render the first-boot files the ISO install copies into the target in its
-# late_command (the cloud image gets the same files through user-data).
+# late_command.
 render_iso_seed_files() {
   local seed_dir="$1"
   local output_dir="$2"
@@ -162,16 +242,6 @@ render_iso_seed_files() {
   mkdir -p "$output_dir/plymouth"
   cp "$seed_dir"/plymouth/sysinit/* "$output_dir/plymouth/"
   cp "$seed_dir/bootloaders/splash-1920x1080.png" "$output_dir/plymouth/splash.png"
-}
-
-write_cloud_init_meta_data() {
-  local output_path="$1"
-  local hostname="$2"
-
-  cat > "$output_path" <<EOF
-instance-id: iid-$(date +%s)
-local-hostname: $hostname
-EOF
 }
 
 resolve_debian_netinst_iso() {
@@ -324,26 +394,4 @@ render_preseed_variants() {
         "$work_dir/preseed-$net-$part.cfg" "$disk" "$user_name" "$user_password" "$ssh_pub_key"
     done
   done
-}
-
-# Run debconf-set-selections -c (syntax check, no side effects) against every
-# rendered preseed variant in work_dir. Prints PASS/FAIL per file, returns
-# non-zero if any file fails.
-verify_preseed_files() {
-  local work_dir="$1"
-  local status=0
-  local f output
-
-  for f in "$work_dir"/preseed*.cfg; do
-    [[ -f "$f" ]] || continue
-    if output="$(debconf-set-selections -c "$f" 2>&1)"; then
-      echo "  PASS: $(basename "$f")"
-    else
-      echo "  FAIL: $(basename "$f")"
-      [[ -n "$output" ]] && echo "$output" | sed 's/^/    /'
-      status=1
-    fi
-  done
-
-  return $status
 }

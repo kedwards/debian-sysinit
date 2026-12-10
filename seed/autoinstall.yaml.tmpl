@@ -1,0 +1,55 @@
+# Ubuntu autoinstall (Subiquity), the counterpart of preseed.cfg.tmpl. One NoCloud seed per
+# boot menu entry is rendered by scripts/build-ubuntu.sh into /sysinit/<net>-<part>/user-data on the ISO:
+#   @@INTERACTIVE@@  screens still shown: network (Wi-Fi without baked-in credentials), storage (manual)
+#   @@NETWORK@@      install-time netplan config line, or removed (DHCP on wired, the default)
+#   @@STORAGE@@      whole disk (LVM), largest free space (dual-boot), or a default for the storage screen
+#   @@USER_NAME@@, @@PASSWORD_HASH@@, @@SSH_PUB_KEY@@
+autoinstall:
+  version: 1
+  interactive-sections: @@INTERACTIVE@@
+  locale: en_US.UTF-8
+  keyboard: {layout: us}
+  timezone: Etc/UTC
+  @@NETWORK@@
+  @@STORAGE@@
+  identity:
+    hostname: ubuntu
+    realname: @@USER_NAME@@
+    username: @@USER_NAME@@
+    password: @@PASSWORD_HASH@@
+  ssh:
+    install-server: true
+    allow-pw: true
+    authorized-keys: [@@SSH_PUB_KEY@@]
+  # Same extras as the Debian preseed; os-prober lists other OSes (dual-boot) in GRUB.
+  packages: [curl, git, gnupg, network-manager, os-prober, qemu-guest-agent]
+  updates: security
+  shutdown: reboot
+  # Mirrors the preseed late_command: desktop answer for chezmoi, passwordless sudo,
+  # the first-boot bootstrap unit and the boot splash theme from /cdrom/sysinit/.
+  late-commands:
+    - |
+      set -eu
+      u=@@USER_NAME@@
+      desktop=hyprland
+      if grep -qw sysinit_desktop=i3 /proc/cmdline; then desktop=i3; fi
+      mkdir -p /target/home/$u/.config/chezmoi
+      printf '[data]\n    desktop = "%s"\n' "$desktop" > /target/home/$u/.config/chezmoi/chezmoi.toml
+      printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$u" > /target/etc/sudoers.d/$u
+      chmod 0440 /target/etc/sudoers.d/$u
+      mkdir -p /target/opt /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d /target/usr/share/plymouth/themes
+      printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue
+      cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh
+      cp -r /cdrom/sysinit/plymouth /target/usr/share/plymouth/themes/sysinit
+      cp /cdrom/sysinit/sysinit-bootstrap.service /target/etc/systemd/system/sysinit-bootstrap.service
+      cp /cdrom/sysinit/resolved-fallback-dns.conf /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf
+      chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh
+      chmod 0644 /target/etc/systemd/system/sysinit-bootstrap.service /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf
+      # Like Debian with network-manager: NetworkManager owns every interface (and the desktop's Wi-Fi panel works).
+      printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > /target/etc/netplan/01-network-manager-all.yaml
+      chmod 0600 /target/etc/netplan/01-network-manager-all.yaml
+      printf 'GRUB_DISABLE_OS_PROBER=false\n' >> /target/etc/default/grub
+      curtin in-target -- chown -R "$u:$u" /home/$u/.config
+      curtin in-target -- chown "$u:$u" /opt
+      curtin in-target -- update-grub
+      curtin in-target -- systemctl enable NetworkManager.service sysinit-bootstrap.service

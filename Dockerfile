@@ -13,13 +13,11 @@ RUN apt-get update && \
       gzip \
       isolinux \
       libnss-wrapper \
-      live-build \
       openssh-client \
       openssl \
       python3 \
       qemu-system-x86 \
       qemu-utils \
-      squashfs-tools \
       syslinux-common \
       xorriso && \
     rm -rf /var/lib/apt/lists/*

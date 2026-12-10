@@ -5,3 +5,4 @@ vmlinuz
 initrd.gz
 *.iso
 *.qcow2
+*.img

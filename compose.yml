@@ -15,9 +15,12 @@ services:
       BOOTSTRAP_TIMEOUT: ${BOOTSTRAP_TIMEOUT:-}
       BOOT_TIMEOUT: ${BOOT_TIMEOUT:-}
       CLOUDINIT_TIMEOUT: ${CLOUDINIT_TIMEOUT:-}
+      DESKTOP: ${DESKTOP:-}
+      DISTRO: ${DISTRO:-}
       HOME: /tmp/sysinit-home
       DISK: ${DISK:-/dev/nvme0n1}
       DOTFILES_REPO: ${DOTFILES_REPO:-}
+      EXPECT_SUITE: ${EXPECT_SUITE:-}
       IMAGE: ${IMAGE:-}
       INSTALL_TIMEOUT: ${INSTALL_TIMEOUT:-}
       KEEP_TEST_DISK: ${KEEP_TEST_DISK:-0}
@@ -28,6 +31,7 @@ services:
       SEED_ISO: ${SEED_ISO:-}
       SSH_HOST: ${SSH_HOST:-}
       SSH_AUTH_SOCK: /tmp/sysinit-home/ssh-agent.sock
+      SSH_AGENT_ONLY: ${SSH_AGENT_ONLY:-}
       SSH_PORT: ${SSH_PORT:-2222}
       SSH_PUBKEY: ${SSH_PUBKEY:-}
       SSH_USER: ${SSH_USER:-}
@@ -51,12 +55,3 @@ services:
     stdin_open: true
     tty: true
     command: bash
-
-  # live-build needs root and loop/mount privileges (scripts/build-live.sh).
-  sysinit-live:
-    extends: sysinit-iso
-    user: "0:0"
-    privileged: true
-    environment:
-      HOST_UID: ${HOST_UID:-1000}
-      HOST_GID: ${HOST_GID:-1000}

@@ -31,7 +31,7 @@ Plymouth.SetRefreshFunction(refresh_callback);
 message = Sprite();
 message.SetZ(2);
 fun message_callback(text) {
-  text_image = Image.Text(text, 0.85, 0.82, 0.95);
+  text_image = Image.Text(text, 0.79, 0.82, 0.89);
   message.SetImage(text_image);
   message.SetX(Window.GetX() + Math.Int((Window.GetWidth() - text_image.GetWidth()) / 2));
   message.SetY(spinner.GetY() + throbber[0].GetHeight() + 16);

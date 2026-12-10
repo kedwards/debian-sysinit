@@ -3,6 +3,8 @@
 #   @@USERNAME@@           — Linux username created on first boot (default: devops)
 #   @@SSH_PUBKEY@@         — SSH public key for initial access before bootstrap runs
 #   @@USER_PASSWORD_HASH@@ — SHA-512 hash of USER_PASSWORD; enables console login
+#   @@DESKTOP@@            — chezmoi's desktop answer (hyprland, i3 or none), so `chezmoi init` doesn't ask
+#   @@UPGRADE_SUITE@@      — Debian suite to dist-upgrade to before bootstrap (forky for Hyprland), or empty
 #   @@SEED:<file>@@        — contents of seed/<file>, inserted with the line indentation.
 #                            The ISO install copies the same files in its late_command.
 
@@ -18,7 +20,7 @@ users:
 
 package_update: true
 
-# Headless: the i3 desktop is installed later by chezmoi when enable_desktop is on
+# Headless here: the desktop is installed later by chezmoi (DOTFILES_REPO) from the pre-answered desktop.
 packages:
   - sudo
   - systemd-resolved
@@ -36,8 +38,19 @@ write_files:
     permissions: "0644"
     content: |
       @@SEED:sysinit-bootstrap.service@@
+  # defer: written after the users module, so the home directory and owner exist.
+  - path: /home/@@USERNAME@@/.config/chezmoi/chezmoi.toml
+    owner: "@@USERNAME@@:@@USERNAME@@"
+    permissions: "0644"
+    defer: true
+    content: |
+      [data]
+          desktop = "@@DESKTOP@@"
 
 runcmd:
+  # Hyprland on Debian needs testing (forky); the cloud image is stable (trixie). No forky-backports exists.
+  - [sh, -c, 'test -z "@@UPGRADE_SUITE@@" || { sed -i -e "s/ trixie-backports//" -e "s/trixie/@@UPGRADE_SUITE@@/g" /etc/apt/sources.list.d/*.sources && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confold full-upgrade; }']
+  - chown -R @@USERNAME@@:@@USERNAME@@ /home/@@USERNAME@@/.config
   - mkdir -p /opt
   - chown @@USERNAME@@:@@USERNAME@@ /opt
   - ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf

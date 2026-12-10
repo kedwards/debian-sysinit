@@ -7,9 +7,10 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=scripts/lib/cloud-image-test.sh
 source "$SCRIPT_DIR/lib/cloud-image-test.sh"
 
-IMAGE="${IMAGE:-$PROJECT_DIR/debian-13-generic-sysinit.qcow2}"
-SEED_ISO="${SEED_ISO:-$PROJECT_DIR/debian-13-generic-sysinit-seed.iso}"
-BUILD_HINT="${BUILD_HINT:-task image:build}"
+DISTRO="${DISTRO:-debian}"
+IMAGE="${IMAGE:-$PROJECT_DIR/sysinit-$DISTRO-cloud.qcow2}"
+SEED_ISO="${SEED_ISO:-$PROJECT_DIR/sysinit-$DISTRO-cloud-seed.iso}"
+BUILD_HINT="${BUILD_HINT:-task cloud:build}"
 SSH_PORT="${SSH_PORT:-2224}"
 SSH_USER="${SSH_USER:-devops}"
 CLOUDINIT_TIMEOUT="${CLOUDINIT_TIMEOUT:-300}"

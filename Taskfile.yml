@@ -2,23 +2,37 @@
 version: "3"
 
 vars:
+  # Distro for the iso:* and cloud:* tasks: debian (preseeded netinst, trixie cloud image)
+  # or ubuntu (autoinstall live-server ISO, server cloud image).
+  DISTRO: '{{.DISTRO | default "debian"}}'
+  # chezmoi's desktop answer for cloud:run (the ISOs pick it in their boot menu): hyprland, i3 or none.
+  DESKTOP: '{{.DESKTOP | default "hyprland"}}'
+  BUILD_SCRIPT: '{{if eq .DISTRO "ubuntu"}}scripts/build-ubuntu.sh{{else}}scripts/build.sh{{end}}'
+  # Ubuntu's installer applies updates and is slower than d-i.
+  INSTALL_TIMEOUT: '{{if eq .DISTRO "ubuntu"}}2400{{else}}600{{end}}'
+
   KEEP_TEST_DISK: '{{.KEEP_TEST_DISK | default "0"}}'
-  CLOUD_BASE_IMAGE: debian-13-generic-amd64.qcow2
-  CLOUD_IMAGE: debian-13-generic-sysinit.qcow2
-  CLOUD_SEED_ISO: debian-13-generic-sysinit-seed.iso
-  # iso:test and manual-test install to a virtio disk, so they build their own
-  # throwaway ISO with DISK=/dev/vda (never the hardware ISO) and delete it after.
-  TEST_ISO_FILE: debian-sysinit-test-vda.iso
+  # iso:test and iso:run install to a virtio disk, so they build their own
+  # throwaway ISO with DISK=/dev/vda (never the hardware ISO) and delete the ISO after.
+  TEST_ISO_FILE: '{{.DISTRO}}-sysinit-test-vda.iso'
+  # iso:test keeps this disk instead of a container /tmp one when KEEP_TEST_DISK=1.
+  TEST_DISK_FILE: '{{.DISTRO}}-sysinit-test-vda.qcow2'
+  # iso:run installs here and keeps it for iso:boot; the next iso:run replaces it.
+  RUN_DISK_FILE: '{{.DISTRO}}-sysinit-vm.qcow2'
+  # cloud:build / cloud:run overlay and seed, kept for cloud:boot; cloud:test uses its own pair.
+  CLOUD_IMAGE: 'sysinit-{{.DISTRO}}-cloud.qcow2'
+  CLOUD_SEED_ISO: 'sysinit-{{.DISTRO}}-cloud-seed.iso'
+  CLOUD_TEST_IMAGE: 'sysinit-{{.DISTRO}}-cloud-test.qcow2'
+  CLOUD_TEST_SEED_ISO: 'sysinit-{{.DISTRO}}-cloud-test-seed.iso'
 
   # Default user credentials
   USER_NAME: '{{.USER_NAME | default "devops"}}'
   USER_PASSWORD: '{{.USER_PASSWORD | default "devops"}}'
-  SSH_HOST: '{{.SSH_HOST | default "127.0.0.1"}}'
   SSH_PORT: '{{.SSH_PORT | default "2222"}}'
   # 1Password SSH Key item, e.g. "op://Private/ssh". Build tasks read its public
   # key into authorized_keys (an explicit SSH_PUBKEY env var takes precedence);
-  # test tasks load its private key into a throwaway ssh-agent, so the private
-  # key is never written to disk. See scripts/container-run.sh.
+  # test tasks load its private key into a throwaway ssh-agent and use that key,
+  # so the private key is never written to disk. See scripts/container-run.sh.
   SSH_KEY_OP_ITEM: '{{.SSH_KEY_OP_ITEM | default ""}}'
 
   # Host-side wrapper for every `docker compose run` (mounts, UID/GID, SSH key)
@@ -40,192 +54,188 @@ vars:
   WIFI_SSID: '{{.WIFI_SSID | default ""}}'
   WIFI_PSK: '{{.WIFI_PSK | default ""}}'
 
-  # Optional: chezmoi repo applied unattended on first boot (after the base
-  # bootstrap), e.g. "kedwards/dotfiles". Empty leaves `chezmoi init` to you.
+  # chezmoi repo applied unattended on first boot (after the base bootstrap).
+  # iso:build and iso:run use kedwards/dotfiles when this is empty; for an ISO
+  # without dotfiles run scripts/build.sh directly (iso:test always builds one).
   DOTFILES_REPO: '{{.DOTFILES_REPO | default ""}}'
 
 env:
   SSH_KEY_OP_ITEM: "{{.SSH_KEY_OP_ITEM}}"
 
 tasks:
-  sysinit-builder:
+  sysinit:builder:
     desc: Build the workspace container image used for sysinit-iso workflows
-    sources:
-      - Dockerfile
-      - compose.yml
-      - .dockerignore
-    status:
-      - docker image inspect sysinit-iso-sysinit-iso:latest >/dev/null 2>&1
+    # Always run: buildx reuses the layer cache, and a status/sources check only
+    # tests whether the image exists, so Dockerfile edits would keep a stale one.
     cmds:
       # Compose builds via buildx bake, which rejects `network: host` without an
       # --allow=network.host entitlement that `compose build` cannot pass.
       - docker buildx build --network host --allow network.host -t sysinit-iso-sysinit-iso:latest -f Dockerfile .
 
-  shell:
+  sysinit:shell:
     desc: Open an interactive bash shell inside the workspace container
-    deps: [sysinit-builder]
+    deps: [sysinit:builder]
     cmds:
       - '{{.CONTAINER_RUN}} bash'
 
-  preseed:render:
-    desc: Render preseed.cfg variants from the template and verify their syntax with debconf-set-selections
-    deps: [sysinit-builder]
-    env:
-      DISK: "{{.DISK}}"
-      USER_NAME: "{{.USER_NAME}}"
-      USER_PASSWORD: "{{.USER_PASSWORD}}"
-      WIFI_SSID: "{{.WIFI_SSID}}"
-      WIFI_PSK: "{{.WIFI_PSK}}"
-    cmds:
-      - '{{.CONTAINER_RUN}} --pubkey bash scripts/render-preseed.sh'
-
   iso:build:
-    desc: Build the custom installer ISO inside the workspace container
-    deps: [sysinit-builder]
+    desc: Build the {{.DISTRO}} installer ISO with baked-in dotfiles (DOTFILES_REPO, default kedwards/dotfiles; DISTRO=debian|ubuntu)
+    cmds:
+      - task: iso:build:plain
+        vars:
+          ISO_REPO: '{{.DOTFILES_REPO | default "kedwards/dotfiles"}}'
+
+  iso:build:plain:
+    internal: true
+    deps: [sysinit:builder]
     vars:
       OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
     # Always rebuild: Task's fingerprint covers files only, so a change to DISK,
     # WIFI_*, USER_* or DOTFILES_REPO would otherwise reuse a stale ISO.
     env:
-      OUTPUT_ISO: '{{if .OUTPUT_ISO}}/workspace/{{.OUTPUT_ISO}}{{end}}'
+      # Relative paths land in the repo root (the container's /workspace).
+      OUTPUT_ISO: '{{.OUTPUT_ISO}}'
       DISK: "{{.DISK}}"
       USER_NAME: "{{.USER_NAME}}"
       USER_PASSWORD: "{{.USER_PASSWORD}}"
       WIFI_SSID: "{{.WIFI_SSID}}"
       WIFI_PSK: "{{.WIFI_PSK}}"
-      DOTFILES_REPO: "{{.DOTFILES_REPO}}"
+      DOTFILES_REPO: "{{.ISO_REPO}}"
     cmds:
-      - '{{.CONTAINER_RUN}} --pubkey bash scripts/build.sh'
-
-  iso:build:dotfiles:
-    desc: Build a personal ISO whose first boot also applies your chezmoi dotfiles (Hyprland desktop, fully configured)
-    cmds:
-      - task: iso:build
-        vars:
-          DOTFILES_REPO: '{{if .DOTFILES_REPO}}{{.DOTFILES_REPO}}{{else}}kedwards/dotfiles{{end}}'
+      # Task drops empty env values, so clear a DOTFILES_REPO inherited from the shell.
+      - '{{if .ISO_REPO}}{{else}}DOTFILES_REPO= {{end}}{{.CONTAINER_RUN}} --pubkey bash {{.BUILD_SCRIPT}}'
 
   iso:test:
-    desc: Run the automated installer ISO test suite inside the workspace container (builds with DISK=/dev/vda)
+    desc: Run the automated {{.DISTRO}} installer ISO test suite inside the workspace container (builds with DISK=/dev/vda)
     deps:
-      - task: iso:build
+      - task: iso:build:plain
         vars:
           DISK: /dev/vda
           OUTPUT_ISO: "{{.TEST_ISO_FILE}}"
+          # Plain ISO: the dotfiles path reboots into the desktop mid-test.
+          ISO_REPO: ""
     env:
       TEST_ISO: "/workspace/{{.TEST_ISO_FILE}}"
       BOOT_TIMEOUT: "180"
-      SSH_HOST: "127.0.0.1"
+      INSTALL_TIMEOUT: "{{.INSTALL_TIMEOUT}}"
+      EXPECT_SUITE: '{{if eq .DISTRO "ubuntu"}}ubuntu{{else}}forky{{end}}'
       SSH_PORT: "{{.SSH_PORT}}"
       SSH_USER: "{{.USER_NAME}}"
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
-      KEEP_TEST_DISK: "{{.KEEP_TEST_DISK}}"
+      # The container's /tmp dies with the container, so a kept disk needs /workspace.
+      TEST_DISK: '{{if eq .KEEP_TEST_DISK "1"}}/workspace/{{.TEST_DISK_FILE}}{{end}}'
     cmds:
       - defer: rm -f {{.TEST_ISO_FILE}}
       - '{{.CONTAINER_RUN}} --agent bash scripts/test.sh'
 
-  manual-test:
-    desc: Install the ISO to a persistent disk and boot for manual SSH login (host QEMU, builds with DISK=/dev/vda)
+  iso:run:
+    desc: Install the {{.DISTRO}} ISO to {{.RUN_DISK_FILE}} (kept; replaced on the next run) with your dotfiles baked in and boot it for manual SSH login (host QEMU, builds with DISK=/dev/vda)
     deps:
-      - task: iso:build
+      - task: iso:build:plain
         vars:
           DISK: /dev/vda
           OUTPUT_ISO: "{{.TEST_ISO_FILE}}"
+          # Same default as iso:build, so a manual run installs the real system.
+          ISO_REPO: '{{.DOTFILES_REPO | default "kedwards/dotfiles"}}'
     env:
       TEST_ISO: "{{.TEST_ISO_FILE}}"
+      TEST_DISK: "{{.RUN_DISK_FILE}}"
+      INSTALL_TIMEOUT: "{{.INSTALL_TIMEOUT}}"
       SSH_PORT: "{{.SSH_PORT}}"
       SSH_USER: "{{.USER_NAME}}"
       QEMU_DISPLAY: "gtk"
     cmds:
-      - defer: rm -f {{.TEST_ISO_FILE}} {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}}
+      - defer: rm -f {{.TEST_ISO_FILE}}
       - bash scripts/manual-test.sh
 
+  iso:boot:
+    desc: Boot the system iso:run installed ({{.RUN_DISK_FILE}}), with SSH on localhost:{{.SSH_PORT}}
+    preconditions:
+      - sh: test -f {{.RUN_DISK_FILE}}
+        msg: "{{.RUN_DISK_FILE}} not found; run 'task iso:run' first"
+    cmds:
+      - >-
+        qemu-system-x86_64 -enable-kvm -m 4096 -smp 2
+        -drive file={{.RUN_DISK_FILE}},format=qcow2,if=virtio
+        -netdev user,id=net0,hostfwd=tcp::{{.SSH_PORT}}-:22 -device e1000,netdev=net0
+        -device virtio-rng-pci
+        -display gtk
+
   cloud:build:
-    desc: Build the Debian cloud image overlay and NoCloud seed ISO inside the workspace container
-    deps: [sysinit-builder]
+    desc: Build the {{.DISTRO}} cloud image overlay and NoCloud seed with your dotfiles and DESKTOP={{.DESKTOP}} (DISTRO=debian|ubuntu)
+    cmds:
+      - task: cloud:build:plain
+        vars:
+          CLOUD_REPO: '{{.DOTFILES_REPO | default "kedwards/dotfiles"}}'
+
+  cloud:build:plain:
+    internal: true
+    deps: [sysinit:builder]
+    vars:
+      OUTPUT_IMAGE: '{{.OUTPUT_IMAGE | default .CLOUD_IMAGE}}'
+      OUTPUT_SEED: '{{.OUTPUT_SEED | default .CLOUD_SEED_ISO}}'
     # Always rebuild (like iso:build): cheap, and the seed must match current inputs.
     env:
+      DISTRO: "{{.DISTRO}}"
+      DESKTOP: "{{.DESKTOP}}"
       USER_NAME: "{{.USER_NAME}}"
       USER_PASSWORD: "{{.USER_PASSWORD}}"
-      OUTPUT_IMAGE: "{{.CLOUD_IMAGE}}"
-      OUTPUT_SEED: "{{.CLOUD_SEED_ISO}}"
-      DOTFILES_REPO: "{{.DOTFILES_REPO}}"
+      OUTPUT_IMAGE: "{{.OUTPUT_IMAGE}}"
+      OUTPUT_SEED: "{{.OUTPUT_SEED}}"
+      DOTFILES_REPO: "{{.CLOUD_REPO}}"
     cmds:
-      - '{{.CONTAINER_RUN}} --pubkey bash scripts/build-image.sh'
+      # Task drops empty env values, so clear a DOTFILES_REPO inherited from the shell.
+      - '{{if .CLOUD_REPO}}{{else}}DOTFILES_REPO= {{end}}{{.CONTAINER_RUN}} --pubkey bash scripts/build-image.sh'
 
   cloud:test:
-    desc: Run the automated cloud image bootstrap test suite inside the workspace container
-    deps: [cloud:build]
+    desc: Run the automated {{.DISTRO}} cloud image bootstrap test suite inside the workspace container (no dotfiles, no desktop)
+    deps:
+      - task: cloud:build:plain
+        vars:
+          OUTPUT_IMAGE: "{{.CLOUD_TEST_IMAGE}}"
+          OUTPUT_SEED: "{{.CLOUD_TEST_SEED_ISO}}"
+          # Headless and plain, like iso:test: the dotfiles path reboots mid-test.
+          CLOUD_REPO: ""
+          DESKTOP: none
     env:
+      DISTRO: "{{.DISTRO}}"
       SSH_HOST: "127.0.0.1"
-      IMAGE: "{{.CLOUD_IMAGE}}"
-      SEED_ISO: "{{.CLOUD_SEED_ISO}}"
+      IMAGE: "{{.CLOUD_TEST_IMAGE}}"
+      SEED_ISO: "{{.CLOUD_TEST_SEED_ISO}}"
       SSH_PORT: "{{.SSH_PORT}}"
       SSH_USER: "{{.USER_NAME}}"
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
     cmds:
+      - defer: rm -f {{.CLOUD_TEST_IMAGE}} {{.CLOUD_TEST_SEED_ISO}}
       - '{{.CONTAINER_RUN}} --agent bash scripts/test-image.sh'
 
-  image:run:
-    desc: Boot the cloud image manually with SSH forwarding
+  cloud:run:
+    desc: Build a fresh {{.DISTRO}} cloud VM with your dotfiles and DESKTOP={{.DESKTOP}}, then boot it (host QEMU, OpenGL display)
     deps: [cloud:build]
-    env:
-      IMAGE: "{{.CLOUD_IMAGE}}"
-      SEED_ISO: "{{.CLOUD_SEED_ISO}}"
-      SSH_HOST: "{{.SSH_HOST}}"
-      SSH_PORT: "{{.SSH_PORT}}"
     cmds:
+      - task: cloud:boot
+
+  cloud:boot:
+    desc: Boot the existing {{.DISTRO}} cloud VM ({{.CLOUD_IMAGE}}), SSH on localhost:{{.SSH_PORT}}
+    preconditions:
+      - sh: test -f {{.CLOUD_IMAGE}} && test -f {{.CLOUD_SEED_ISO}}
+        msg: "{{.CLOUD_IMAGE}} not found; run 'task cloud:run' first"
+    cmds:
+      # virtio-vga-gl: Hyprland needs OpenGL in the guest.
       - >-
-        qemu-system-x86_64
-        -enable-kvm
-        -m 2048
-        -smp 2
-        -drive file="{{.CLOUD_IMAGE}}",format=qcow2,if=virtio
-        -drive file="{{.CLOUD_SEED_ISO}}",media=cdrom,readonly=on
-        -netdev user,id=net0,hostfwd=tcp:{{.SSH_HOST}}:{{.SSH_PORT}}-:22
-        -device e1000,netdev=net0
+        qemu-system-x86_64 -enable-kvm -cpu host -m 4096 -smp 4
+        -drive file={{.CLOUD_IMAGE}},format=qcow2,if=virtio
+        -drive file={{.CLOUD_SEED_ISO}},media=cdrom,readonly=on
+        -netdev user,id=net0,hostfwd=tcp::{{.SSH_PORT}}-:22 -device e1000,netdev=net0
         -device virtio-rng-pci
-        -display gtk
+        -device virtio-vga-gl -display gtk,gl=on
 
-  image:ssh:
-    desc: SSH into the running cloud image VM
-    env:
-      SSH_HOST: "{{.SSH_HOST}}"
+  cloud:ssh:
+    desc: SSH into the running VM on localhost:{{.SSH_PORT}}
     cmds:
-      - ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {{.SSH_PORT}} {{.USER_NAME}}@{{.SSH_HOST}}
-
-  live:build:
-    desc: Build a bootable Debian testing (forky) Live ISO with Hyprland and baked-in dotfiles
-    deps: [sysinit-builder]
-    # Always rebuild, like iso:build: the dotfiles repo and USER_NAME are not file inputs.
-    env:
-      USER_NAME: "{{.USER_NAME}}"
-      DOTFILES_REPO: '{{if .DOTFILES_REPO}}{{.DOTFILES_REPO}}{{else}}kedwards/dotfiles{{end}}'
-    cmds:
-      - '{{.CONTAINER_RUN}} --root --pubkey bash scripts/build-live.sh'
-
-  live:test:
-    desc: Boot the generated Hyprland Live ISO in QEMU with OpenGL acceleration
-    cmds:
-      - bash scripts/test-live.sh
-
-  live:run:
-    desc: Boot the Hyprland Live ISO interactively with GTK OpenGL display
-    env:
-      QEMU_DISPLAY: gtk
-      KEEP_LIVE_VM: "1"
-    cmds:
-      - bash scripts/test-live.sh
-
-  live:clean:
-    desc: Clean the live-build working directory
-    deps: [sysinit-builder]
-    cmds:
-      # build/live is root-owned (built in the privileged container), so remove it as root there.
-      - '{{.CONTAINER_RUN}} --root rm -rf build/live'
+      - ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {{.SSH_PORT}} {{.USER_NAME}}@127.0.0.1
 
   clean:
-    desc: Remove generated ISO, image, and local test disk artifacts
+    desc: Remove generated ISOs, VM disks and seeds (keeps downloaded sources)
     cmds:
-      - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso debian-*-live.iso {{.TEST_ISO_FILE}} debian-*-sysinit.qcow2 {{.TEST_ISO_FILE | replace ".iso" ".qcow2"}} {{.CLOUD_IMAGE}} {{.CLOUD_SEED_ISO}}
-
-
+      - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso ubuntu-*-sysinit.iso ubuntu-*-dotfiles.iso *-sysinit-test-vda.iso *-sysinit-test-vda.qcow2 *-sysinit-vm.qcow2 sysinit-*-cloud*.qcow2 sysinit-*-cloud*-seed.iso

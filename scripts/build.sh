@@ -149,6 +149,11 @@ print(offset)
 # desktop x network x partitioning variant (see render_preseed_variants).
 # Hyprland entries install forky; i3 entries add sysinit_desktop=i3 for trixie.
 #
+# isolinux stays a flat 12-entry list (only the automated test boots it, via
+# SeaBIOS). GRUB puts the three Ethernet/Hyprland installs on the top level and
+# the Wi-Fi and i3 variants under "Advanced options", so the usual UEFI boot
+# menu is four lines.
+#
 # preseed/file=/preseed-<net>-<part>.cfg points to the file inside the initrd.
 # Fully answered variants boot with auto=true + priority=critical and no
 # prompts. Variants that need input (manual partitioning, or WiFi without
@@ -164,61 +169,36 @@ configure_bootloaders() {
   local wifi_label="WiFi"
   [[ -n "${WIFI_SSID:-}" ]] && wifi_label="WiFi, baked-in network"
 
-  # Menus over the sysinit art (seed/bootloaders), placed below the artwork.
+  # Menus over the Debian splash (seed/bootloaders), placed below the logo.
   cp "$SEED_DIR/bootloaders/splash-640x480.png" "$ISO_EXTRACT/isolinux/splash.png"
-  mkdir -p "$ISO_EXTRACT/boot/grub/sysinit"
-  cp "$SEED_DIR/bootloaders/splash-1920x1080.png" "$ISO_EXTRACT/boot/grub/sysinit/splash.png"
-  cat > "$ISO_EXTRACT/boot/grub/sysinit/theme.txt" <<'EOF'
-desktop-image: "splash.png"
-title-text: ""
-+ boot_menu {
-  left = 6%
-  top = 66%
-  width = 88%
-  height = 26%
-  item_color = "#d9d2f2"
-  selected_item_color = "#f0c96a"
-  item_height = 18
-  item_spacing = 2
-}
-+ label {
-  id = "__timeout__"
-  left = 6%
-  top = 94%
-  width = 88%
-  align = "center"
-  color = "#d9d2f2"
-  text = "Installing the highlighted entry in %d seconds"
-}
-EOF
+  write_grub_theme "$SEED_DIR" "$ISO_EXTRACT/boot/grub/sysinit"
 
   local isolinux_cfg grub_cfg
   isolinux_cfg=$'ui vesamenu.c32\ndefault install-wired-disk\ntimeout 50\n'
   isolinux_cfg+=$'menu background splash.png\nmenu vshift 19\nmenu rows 7\nmenu margin 1\n'
   isolinux_cfg+=$'menu timeoutrow 28\nmenu tabmsgrow 29\nmenu cmdlinerow 28\n'
   isolinux_cfg+=$'menu color border * #00000000 #00000000 none\n'
-  isolinux_cfg+=$'menu color unsel * #ffd9d2f2 #00000000 none\n'
-  isolinux_cfg+=$'menu color sel * #fff0c96a #80000000 none\n'
-  isolinux_cfg+=$'menu color timeout_msg * #ffd9d2f2 #00000000 none\n'
+  isolinux_cfg+=$'menu color unsel * #ffc9d0e4 #00000000 none\n'
+  isolinux_cfg+=$'menu color sel * #ffff5c8a #80000000 none\n'
+  isolinux_cfg+=$'menu color timeout_msg * #ffc9d0e4 #00000000 none\n'
   isolinux_cfg+=$'menu color timeout * #ffffffff #00000000 none\n'
-  isolinux_cfg+=$'menu color tabmsg * #ffd9d2f2 #00000000 none\n'
-  # Without the font (or gfxterm) GRUB keeps its plain text menu.
-  grub_cfg=$'if loadfont $prefix/font.pf2; then\n'
-  grub_cfg+=$'  set gfxmode=auto\n  insmod efi_gop\n  insmod efi_uga\n  insmod video_bochs\n  insmod video_cirrus\n'
-  grub_cfg+=$'  insmod gfxterm\n  insmod png\n  terminal_output gfxterm\n  set theme=$prefix/sysinit/theme.txt\nfi\n'
-  grub_cfg+=$'set default=0\nset timeout=5\n'
+  isolinux_cfg+=$'menu color tabmsg * #ffc9d0e4 #00000000 none\n'
+  grub_cfg="$(grub_cfg_header '$prefix/sysinit/theme.txt')"$'\n'
 
-  local desktop desktop_label part part_label net net_label label params unattended id
+  # UEFI: the three common installs are top level and everything else
+  # (Wi-Fi, the i3 variant) lives under "Advanced options".
+  local grub_top='' grub_adv='' grub_i3=''
+  local desktop desktop_label part part_label net net_label label params unattended id entry
   for desktop in hyprland i3; do
   case "$desktop" in
-    hyprland) desktop_label="Hyprland, Debian testing" ;;
-    i3)       desktop_label="i3, Debian stable" ;;
+    hyprland) desktop_label="Hyprland" ;;
+    i3)       desktop_label="i3" ;;
   esac
   for part in disk free manual; do
     case "$part" in
-      disk)   part_label="Install, ERASES WHOLE DISK" ;;
-      free)   part_label="Dual-boot, use biggest free space" ;;
-      manual) part_label="Dual-boot, choose partitions" ;;
+      disk)   part_label="ERASES WHOLE DISK" ;;
+      free)   part_label="dual-boot, free space" ;;
+      manual) part_label="dual-boot, choose partitions" ;;
     esac
     for net in wired wifi; do
       case "$net" in
@@ -242,7 +222,8 @@ EOF
         params="$params sysinit_desktop=i3"
         id="i3-$id"
       fi
-      label="$desktop_label: $part_label ($net_label)"
+      # ASCII only: isolinux's vesamenu font is 8-bit and garbles UTF-8.
+      label="$desktop_label - $part_label ($net_label)"
 
       isolinux_cfg+=$'\n'"label install-$id"$'\n'
       isolinux_cfg+="    menu label $label"$'\n'
@@ -250,12 +231,22 @@ EOF
       isolinux_cfg+=$'    kernel /install.amd/vmlinuz\n'
       isolinux_cfg+="    append vga=788 initrd=/install.amd/initrd.gz $params ---"$'\n'
 
-      grub_cfg+=$'\n'"menuentry \"$label\" {"$'\n'
-      grub_cfg+="    linux /install.amd/vmlinuz vga=788 $params ---"$'\n'
-      grub_cfg+=$'    initrd /install.amd/initrd.gz\n}\n'
+      entry=$'\n'"menuentry \"$label\" {"$'\n'
+      entry+="    linux /install.amd/vmlinuz vga=788 $params ---"$'\n'
+      entry+=$'    initrd /install.amd/initrd.gz\n}\n'
+      case "$desktop:$net" in
+        hyprland:wired) grub_top+="$entry" ;;
+        hyprland:wifi)  grub_adv+="$entry" ;;
+        i3:*)           grub_i3+="$entry" ;;
+      esac
     done
   done
   done
+
+  grub_cfg+="$grub_top"
+  grub_cfg+=$'\nsubmenu "Advanced options (Wi-Fi, i3)" --hotkey=a {\n'"$grub_adv"
+  grub_cfg+=$'\nsubmenu "i3, Debian stable" {\n'"$grub_i3"$'}\n'
+  grub_cfg+=$'}\n'
 
   printf '%s' "$isolinux_cfg" > "$ISO_EXTRACT/isolinux/isolinux.cfg"
   printf '%s' "$grub_cfg" > "$ISO_EXTRACT/boot/grub/grub.cfg"

@@ -35,7 +35,7 @@ preflight_checks() {
     ISO="$(resolve_sysinit_iso "$PROJECT_DIR")" || { echo "ERROR: Failed to determine sysinit ISO name"; exit 1; }
   fi
 
-  [[ -n "$ISO" && -f "$ISO" ]] || { echo "ERROR: ISO not found — run 'task build' first"; exit 1; }
+  [[ -n "$ISO" && -f "$ISO" ]] || { echo "ERROR: ISO not found — set TEST_ISO or use 'task iso:run'"; exit 1; }
 
   if [[ -z "$TEST_DISK" ]]; then
     TEST_DISK="${ISO/.iso/.qcow2}"
@@ -53,7 +53,7 @@ run_installer() {
   echo "Starting installer (up to ${INSTALL_TIMEOUT}s) ..."
   qemu-system-x86_64 \
     -enable-kvm \
-    -m 2048 \
+    -m 4096 \
     -smp 2 \
     -drive "file=$ISO,media=cdrom,readonly=on" \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
@@ -91,7 +91,7 @@ boot_for_login() {
   echo "Booting installed disk..."
   qemu-system-x86_64 \
     -enable-kvm \
-    -m 2048 \
+    -m 4096 \
     -smp 2 \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
     -netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22" \

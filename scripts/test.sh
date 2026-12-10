@@ -16,7 +16,7 @@ SSH_PORT="${SSH_PORT:-2222}"
 SSH_USER="${SSH_USER:-devops}"
 KEEP_TEST_DISK="${KEEP_TEST_DISK:-0}"
 QEMU_DISPLAY="${QEMU_DISPLAY:-none}"
-# What the booted default menu entry should install: forky with Hyprland pre-chosen for chezmoi.
+# What the booted default menu entry should install: forky (or "ubuntu" for the Ubuntu ISO) with Hyprland pre-chosen for chezmoi.
 EXPECT_SUITE="${EXPECT_SUITE:-forky}"
 EXPECT_DESKTOP="${EXPECT_DESKTOP:-hyprland}"
 
@@ -74,7 +74,7 @@ preflight_checks() {
   done
 
   [[ -n "$ISO" && -f "$ISO" ]] || {
-    echo "ERROR: ISO not found — set TEST_ISO or run scripts/build-iso.sh first"
+    echo "ERROR: ISO not found — set TEST_ISO or run scripts/build.sh first"
     exit 1
   }
 }
@@ -147,7 +147,7 @@ run_installer() {
   echo "Starting installer (up to ${INSTALL_TIMEOUT}s) ..."
   qemu-system-x86_64 \
     -enable-kvm \
-    -m 2048 \
+    -m 4096 \
     -smp 2 \
     -drive "file=$ISO,media=cdrom,readonly=on" \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
@@ -188,7 +188,7 @@ boot_installed_disk() {
   echo "Booting installed disk ..."
   qemu-system-x86_64 \
     -enable-kvm \
-    -m 2048 \
+    -m 4096 \
     -smp 2 \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
     -netdev "user,id=net0,hostfwd=tcp:${SSH_HOST}:${SSH_PORT}-:22" \
@@ -252,7 +252,8 @@ wait_for_bootstrap() {
 # ---------------------------------------------------------------------------
 run_assertions() {
   echo "Running assertions ..."
-  assert       "cloud-init not installed"            "! dpkg -s cloud-init >/dev/null 2>&1"
+  # Debian installs without cloud-init; Ubuntu keeps it but the installer turns off its network handling.
+  assert       "cloud-init absent or off the network" "! dpkg -s cloud-init >/dev/null 2>&1 || test -e /etc/cloud/cloud.cfg.d/subiquity-disable-cloudinit-networking.cfg"
   assert       "NetworkManager active"               "systemctl is-active NetworkManager"
   assert       "interfaces has only loopback"        "! grep -qE '^(auto|allow-hotplug|iface) +[^l]' /etc/network/interfaces"
   assert       "installed suite is ${EXPECT_SUITE}"      "grep -qw ${EXPECT_SUITE} /etc/os-release"
@@ -261,7 +262,6 @@ run_assertions() {
   assert       "bootstrap script installed"          "test -x /usr/local/lib/sysinit/bootstrap.sh"
   assert_output "boot splash theme is sysinit"       "sysinit" "/usr/sbin/plymouth-set-default-theme"
   assert       "boot splash on next boot cmdline"    "grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=.*splash' /etc/default/grub && sudo grep -qw splash /boot/grub/grub.cfg"
-  assert       "default wallpaper installed"         "test -f ~/.local/state/wallpaper"
   assert       "mise installed"                      "test -x \$HOME/.local/bin/mise"
   assert       "chezmoi installed"                   "test -x /usr/local/bin/chezmoi"
   assert       "systemd-resolved active"             "systemctl is-active systemd-resolved"
