@@ -33,6 +33,22 @@ for cmd in "${REQUIRED_CMDS[@]}"; do
   check_cmd "$cmd"
 done
 
+# The Taskfile builds and runs everything through Docker with buildx and compose.
+check_cmd docker
+if command -v docker >/dev/null 2>&1; then
+  for plugin in buildx compose; do
+    if docker "$plugin" version >/dev/null 2>&1; then
+      printf 'OK: docker %s\n' "$plugin"
+    else
+      printf 'MISSING: docker %s\n' "$plugin" >&2
+      MISSING=1
+    fi
+  done
+  if ! docker info >/dev/null 2>&1; then
+    printf 'WARN: docker daemon not reachable (not running, or %s not in the docker group)\n' "$(id -un)" >&2
+  fi
+fi
+
 if [[ "$MISSING" -ne 0 ]]; then
   echo "One or more required tools are missing." >&2
   exit 1
