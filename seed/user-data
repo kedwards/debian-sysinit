@@ -46,6 +46,7 @@ write_files:
     content: |
       [data]
           desktop = "@@DESKTOP@@"
+          work = @@WORK@@
 
 runcmd:
   # Hyprland on Debian needs testing (forky); the cloud image is stable (trixie). No forky-backports exists.

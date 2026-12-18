@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ---------------------------------------------------------------------------
 # Host-side helpers, used by scripts/container-run.sh on the host before it
 # starts the workspace container. Everything else here runs in the container.
@@ -57,6 +58,38 @@ stop_op_ssh_agent() {
 # ---------------------------------------------------------------------------
 # Container-side helpers
 # ---------------------------------------------------------------------------
+
+configure_install_inputs() {
+  DISTRO="${DISTRO:-debian}"
+  UBUNTU_RELEASE="${UBUNTU_RELEASE:-26.04}"
+  WORK="${WORK:-false}"
+  AUTO_INSTALL="${AUTO_INSTALL:-0}"
+  case "$DISTRO" in
+    debian|ubuntu) ;;
+    *) echo "ERROR: DISTRO must be debian or ubuntu" >&2; return 1 ;;
+  esac
+  [[ "$UBUNTU_RELEASE" =~ ^[0-9]{2}\.(04|10)$ ]] ||
+    { echo "ERROR: UBUNTU_RELEASE must look like 26.04 or 26.10" >&2; return 1; }
+  case "$WORK" in
+    true|false) ;;
+    *) echo "ERROR: WORK must be true or false" >&2; return 1 ;;
+  esac
+  case "$AUTO_INSTALL" in
+    0|1) ;;
+    *) echo "ERROR: AUTO_INSTALL must be 0 or 1" >&2; return 1 ;;
+  esac
+  if [[ "$DISTRO" == ubuntu ]] && (( 10#${UBUNTU_RELEASE/./} < 2610 )); then
+    DESKTOP="${DESKTOP:-i3}"
+    [[ "$DESKTOP" != hyprland ]] ||
+      { echo "ERROR: Hyprland requires Ubuntu 26.10 or newer; use DESKTOP=i3" >&2; return 1; }
+  else
+    DESKTOP="${DESKTOP:-hyprland}"
+  fi
+  case "$DESKTOP" in
+    hyprland|i3|none) ;;
+    *) echo "ERROR: DESKTOP must be hyprland, i3 or none" >&2; return 1 ;;
+  esac
+}
 
 resolve_ssh_pubkey() {
   local ssh_pubkey="${SSH_PUBKEY:-}"
@@ -120,7 +153,28 @@ setup_ssh_test_auth() {
 
 set_kvm_args() {
   KVM_ARGS=()
-  [[ -w /dev/kvm ]] && KVM_ARGS=(-enable-kvm)
+  if [[ -w /dev/kvm ]]; then KVM_ARGS=(-enable-kvm); fi
+}
+
+set_firmware_args() {
+  local state_dir="$1"
+  FIRMWARE_ARGS=()
+  case "${FIRMWARE:-uefi}" in
+    bios) return 0 ;;
+    uefi) ;;
+    *) echo "ERROR: FIRMWARE must be uefi or bios" >&2; return 1 ;;
+  esac
+  local code="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
+  local vars="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
+  [[ -r "$code" && -r "$vars" ]] ||
+    { echo "ERROR: install ovmf or set readable OVMF_CODE and OVMF_VARS paths" >&2; return 1; }
+  mkdir -p "$state_dir"
+  [[ -f "$state_dir/vars.fd" ]] || cp "$vars" "$state_dir/vars.fd"
+  # shellcheck disable=SC2034 # Consumed by the QEMU launchers sourcing this file.
+  FIRMWARE_ARGS=(
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+    -drive "if=pflash,format=raw,unit=1,file=$state_dir/vars.fd"
+  )
 }
 
 render_cloud_init_user_data() {
@@ -131,7 +185,7 @@ render_cloud_init_user_data() {
   local ssh_pubkey="$5"
   local dotfiles_repo="${6:-}"
   local desktop="${7:-none}"
-  # Debian suite to dist-upgrade the trixie cloud image to before bootstrap (forky for Hyprland), or empty.
+  # Debian suite to dist-upgrade the stable cloud image to before bootstrap, or empty.
   local upgrade_suite="${8:-}"
 
   local hashed_password
@@ -159,6 +213,7 @@ render_cloud_init_user_data() {
         -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
         -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
         -e "s|@@DESKTOP@@|$desktop|g" \
+        -e "s|@@WORK@@|${WORK:-false}|g" \
         -e "s|@@UPGRADE_SUITE@@|$upgrade_suite|g" \
         > "$output_path"
 }
@@ -223,8 +278,12 @@ grub_cfg_header() {
     '  terminal_output gfxterm' \
     "  set theme=$1" \
     'fi' \
-    'set default=0' \
-    'set timeout=5'
+    'set default=0'
+  if [[ "${AUTO_INSTALL:-0}" == 1 ]]; then
+    printf '%s\n' 'set timeout=5'
+  else
+    printf '%s\n' 'set timeout=-1'
+  fi
 }
 
 # Render the first-boot files the ISO install copies into the target in its
@@ -284,6 +343,8 @@ _render_preseed_variant() {
       -e "s|@@SSH_PUB_KEY@@|$ssh_pub_key|g" \
       -e "s|@@USER_NAME@@|$user_name|g" \
       -e "s|@@USER_PASSWORD@@|$user_password|g" \
+      -e "s|@@DESKTOP@@|${DESKTOP:-hyprland}|g" \
+      -e "s|@@WORK@@|${WORK:-false}|g" \
       "$template" \
     | awk -v net="$net_snippet" -v part="$part_snippet" '
         /@@NETWORK_CONFIG@@/ { while ((getline ln < net) > 0) print ln; close(net); next }
@@ -304,8 +365,6 @@ _render_preseed_variant() {
 #
 # Partitioning:
 #   disk    LVM on the whole disk, erasing it (unattended)
-#   free    regular partitions in the biggest free space, existing OSes kept
-#           (unattended; shrink Windows first)
 #   manual  the installer's partitioning screen (interactive)
 #
 # Without baked-in credentials WiFi stays interactive: d-i's netcfg only speaks
@@ -364,23 +423,6 @@ render_preseed_variants() {
     printf 'd-i grub-installer/bootdev string %s\n' "$disk"
   } > "$part_disk"
 
-  # Dual-boot: keep other OSes, so GRUB must run os-prober and not assume
-  # Debian is alone on the disk.
-  local part_free="$work_dir/part-free.cfg"
-  {
-    printf 'd-i partman-auto/disk string %s\n' "$disk"
-    printf 'd-i partman-auto/method string regular\n'
-    printf 'd-i partman-auto/init_automatically_partition select biggest_free\n'
-    printf 'd-i partman-auto/choose_recipe select atomic\n'
-    printf 'd-i partman-partitioning/confirm_write_new_label boolean true\n'
-    printf 'd-i partman/confirm boolean true\n'
-    printf 'd-i partman/confirm_nooverwrite boolean true\n'
-    printf 'd-i partman/choose_partition select finish\n'
-    printf 'd-i grub-installer/only_debian boolean false\n'
-    printf 'd-i grub-installer/with_other_os boolean true\n'
-    printf 'd-i grub-installer/bootdev string %s\n' "$disk"
-  } > "$part_free"
-
   local part_manual="$work_dir/part-manual.cfg"
   {
     printf 'd-i grub-installer/only_debian boolean false\n'
@@ -389,7 +431,7 @@ render_preseed_variants() {
 
   local net part
   for net in wired wifi; do
-    for part in disk free manual; do
+    for part in disk manual; do
       _render_preseed_variant "$template" "$work_dir/net-$net.cfg" "$work_dir/part-$part.cfg" \
         "$work_dir/preseed-$net-$part.cfg" "$disk" "$user_name" "$user_password" "$ssh_pub_key"
     done

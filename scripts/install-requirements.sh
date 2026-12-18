@@ -14,6 +14,7 @@ APT_PACKAGES=(
   curl
   gzip
   openssh-client
+  ovmf
   python3
   qemu-system-x86
   qemu-utils

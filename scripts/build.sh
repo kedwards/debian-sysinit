@@ -5,12 +5,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=scripts/lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
+DISTRO="${DISTRO:-debian}"
+configure_install_inputs
 
 # Default user
 USER_NAME="${USER_NAME:-devops}"
 USER_PASSWORD="${USER_PASSWORD:-devops}"
 
-# Target disk for the whole-disk / free-space entries
+# Target disk for the whole-disk entry
 # /dev/nvme0n1  = NVMe (default)
 # /dev/sda      = bare metal SATA / IDE
 # /dev/vda      = virtio — use this for QEMU/VM testing (DISK=/dev/vda)
@@ -145,14 +147,8 @@ print(offset)
 }
 
 # ---------------------------------------------------------------------------
-# Write both isolinux (BIOS) and grub (UEFI) bootloader configs, one entry per
-# desktop x network x partitioning variant (see render_preseed_variants).
-# Hyprland entries install forky; i3 entries add sysinit_desktop=i3 for trixie.
-#
-# isolinux stays a flat 12-entry list (only the automated test boots it, via
-# SeaBIOS). GRUB puts the three Ethernet/Hyprland installs on the top level and
-# the Wi-Fi and i3 variants under "Advanced options", so the usual UEFI boot
-# menu is four lines.
+# Write BIOS and UEFI choices for the selected desktop: whole disk or manual,
+# each over Ethernet or Wi-Fi. Only disposable VM media starts automatically.
 #
 # preseed/file=/preseed-<net>-<part>.cfg points to the file inside the initrd.
 # Fully answered variants boot with auto=true + priority=critical and no
@@ -160,8 +156,7 @@ print(offset)
 # baked-in credentials) drop auto=true/quiet and use priority=high so d-i asks
 # only the un-preseeded questions and the rest stays unattended.
 #
-# The first entry (Ethernet, whole disk) is the default; its cmdline is kept
-# identical to the original so the automated QEMU test keeps passing.
+# The first entry (Ethernet, whole disk) is the VM test's unattended default.
 # ---------------------------------------------------------------------------
 configure_bootloaders() {
   echo "Configuring bootloaders ..."
@@ -174,7 +169,12 @@ configure_bootloaders() {
   write_grub_theme "$SEED_DIR" "$ISO_EXTRACT/boot/grub/sysinit"
 
   local isolinux_cfg grub_cfg
-  isolinux_cfg=$'ui vesamenu.c32\ndefault install-wired-disk\ntimeout 50\n'
+  isolinux_cfg=$'ui vesamenu.c32\ndefault install-wired-disk\n'
+  if [[ "${AUTO_INSTALL:-0}" == 1 ]]; then
+    isolinux_cfg+=$'timeout 50\n'
+  else
+    isolinux_cfg+=$'timeout 0\n'
+  fi
   isolinux_cfg+=$'menu background splash.png\nmenu vshift 19\nmenu rows 7\nmenu margin 1\n'
   isolinux_cfg+=$'menu timeoutrow 28\nmenu tabmsgrow 29\nmenu cmdlinerow 28\n'
   isolinux_cfg+=$'menu color border * #00000000 #00000000 none\n'
@@ -185,20 +185,16 @@ configure_bootloaders() {
   isolinux_cfg+=$'menu color tabmsg * #ffc9d0e4 #00000000 none\n'
   grub_cfg="$(grub_cfg_header '$prefix/sysinit/theme.txt')"$'\n'
 
-  # UEFI: the three common installs are top level and everything else
-  # (Wi-Fi, the i3 variant) lives under "Advanced options".
-  local grub_top='' grub_adv='' grub_i3=''
-  local desktop desktop_label part part_label net net_label label params unattended id entry
-  for desktop in hyprland i3; do
-  case "$desktop" in
+  local desktop_label part part_label net net_label label params unattended id entry
+  case "$DESKTOP" in
     hyprland) desktop_label="Hyprland" ;;
     i3)       desktop_label="i3" ;;
+    none)     desktop_label="Headless" ;;
   esac
-  for part in disk free manual; do
+  for part in disk manual; do
     case "$part" in
       disk)   part_label="ERASES WHOLE DISK" ;;
-      free)   part_label="dual-boot, free space" ;;
-      manual) part_label="dual-boot, choose partitions" ;;
+      manual) part_label="choose partitions" ;;
     esac
     for net in wired wifi; do
       case "$net" in
@@ -216,12 +212,7 @@ configure_bootloaders() {
         # defers them, so answer them on the cmdline for these interactive entries.
         params="priority=high locale=en_US.UTF-8 keymap=us preseed/file=/preseed-$net-$part.cfg"
       fi
-      # sysinit_desktop=i3 switches the preseed to trixie (see preseed/early_command).
       id="$net-$part"
-      if [[ "$desktop" == i3 ]]; then
-        params="$params sysinit_desktop=i3"
-        id="i3-$id"
-      fi
       # ASCII only: isolinux's vesamenu font is 8-bit and garbles UTF-8.
       label="$desktop_label - $part_label ($net_label)"
 
@@ -234,19 +225,9 @@ configure_bootloaders() {
       entry=$'\n'"menuentry \"$label\" {"$'\n'
       entry+="    linux /install.amd/vmlinuz vga=788 $params ---"$'\n'
       entry+=$'    initrd /install.amd/initrd.gz\n}\n'
-      case "$desktop:$net" in
-        hyprland:wired) grub_top+="$entry" ;;
-        hyprland:wifi)  grub_adv+="$entry" ;;
-        i3:*)           grub_i3+="$entry" ;;
-      esac
+      grub_cfg+="$entry"
     done
   done
-  done
-
-  grub_cfg+="$grub_top"
-  grub_cfg+=$'\nsubmenu "Advanced options (Wi-Fi, i3)" --hotkey=a {\n'"$grub_adv"
-  grub_cfg+=$'\nsubmenu "i3, Debian stable" {\n'"$grub_i3"$'}\n'
-  grub_cfg+=$'}\n'
 
   printf '%s' "$isolinux_cfg" > "$ISO_EXTRACT/isolinux/isolinux.cfg"
   printf '%s' "$grub_cfg" > "$ISO_EXTRACT/boot/grub/grub.cfg"

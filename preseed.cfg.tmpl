@@ -19,14 +19,9 @@ d-i mirror/http/proxy string
 d-i mirror/https/hostname string deb.debian.org
 d-i mirror/https/directory string /debian
 d-i mirror/https/proxy string
-# Install Debian testing (forky) with the stable (trixie) installer: Hyprland and
-# Quickshell only exist in testing. The installer's own components stay on trixie
-# (mirror/udeb/suite defaults to the installer's release).
+# Install Debian testing independently of the selected desktop.
+# The installer's own components stay on trixie.
 d-i mirror/suite string forky
-# Boot argument sysinit_desktop=i3 (the "i3, trixie" menu entries) installs stable
-# instead, for when testing is broken. Runs after this file loads, so it overrides.
-d-i preseed/early_command string \
-    if grep -qw sysinit_desktop=i3 /proc/cmdline; then debconf-set mirror/suite trixie; fi
 d-i apt-setup/use_mirror boolean true
 d-i apt-setup/no_mirror boolean false
 d-i apt-setup/cdrom/set-first boolean false
@@ -85,9 +80,8 @@ d-i preseed/late_command string \
     in-target chmod 600 /home/@@USER_NAME@@/.ssh/authorized_keys; \
     in-target sh -c "printf '@@USER_NAME@@ ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/@@USER_NAME@@"; \
     in-target chmod 0440 /etc/sudoers.d/@@USER_NAME@@; \
-    desktop=hyprland; grep -qw sysinit_desktop=i3 /proc/cmdline && desktop=i3; \
     mkdir -p /target/home/@@USER_NAME@@/.config/chezmoi; \
-    printf '[data]\n    desktop = "%s"\n' "$desktop" > /target/home/@@USER_NAME@@/.config/chezmoi/chezmoi.toml; \
+    printf '[data]\n    desktop = "@@DESKTOP@@"\n    work = @@WORK@@\n' > /target/home/@@USER_NAME@@/.config/chezmoi/chezmoi.toml; \
     in-target chown -R @@USER_NAME@@:@@USER_NAME@@ /home/@@USER_NAME@@/.config; \
     mkdir -p /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d; \
     printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue; \
