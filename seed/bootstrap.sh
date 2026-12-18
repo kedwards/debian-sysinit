@@ -6,6 +6,25 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
+docker_repository_suite() {
+  case "$1:$2" in
+    # ponytail: testing uses current stable packages; revisit when Docker supports forky.
+    debian:forky) printf '%s\n' trixie ;;
+    debian:*|ubuntu:*) printf '%s\n' "$2" ;;
+    *) printf 'Unsupported Docker distribution: %s\n' "$1" >&2; return 1 ;;
+  esac
+}
+
+set_plymouth_theme() {
+  if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+    sudo plymouth-set-default-theme "$1"
+  else
+    local theme="/usr/share/plymouth/themes/$1/$1.plymouth"
+    sudo update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth "$theme" 100
+    sudo update-alternatives --set default.plymouth "$theme"
+  fi
+}
+
 USER_NAME="${USER_NAME:-$(id -un)}"
 if [[ "$USER_NAME" == "root" ]]; then
   echo "Run as a regular user with sudo, or set USER_NAME" >&2
@@ -39,7 +58,7 @@ SYSINIT_THEME=/usr/share/plymouth/themes/sysinit
 if [[ -f "$SYSINIT_THEME/splash.png" ]]; then
   sudo apt-get install -y plymouth plymouth-themes
   sudo cp /usr/share/plymouth/themes/spinner/throbber-*.png "$SYSINIT_THEME/"
-  sudo plymouth-set-default-theme sysinit
+  set_plymouth_theme sysinit
 fi
 
 if [[ -n "${DOTFILES_REPO:-}" ]]; then
@@ -47,7 +66,7 @@ if [[ -n "${DOTFILES_REPO:-}" ]]; then
   # the desktop. Started here rather than at boot because boot has finished by now
   # (this unit runs after multi-user.target).
   sudo apt-get install -y plymouth plymouth-themes
-  [[ -f "$SYSINIT_THEME/splash.png" ]] || sudo plymouth-set-default-theme bgrt
+  [[ -f "$SYSINIT_THEME/splash.png" ]] || set_plymouth_theme bgrt
   # Without "splash" on the kernel command line plymouthd falls back to text mode,
   # which just prints the messages; the installed system boots with only "quiet".
   sudo plymouthd --mode=boot --kernel-command-line="quiet splash"
@@ -81,11 +100,10 @@ fi
 log "Installing Docker"
 if [[ ! -f /etc/apt/sources.list.d/docker.sources ]]; then
   . /etc/os-release
-  docker_suite="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
-  # Docker publishes no repo for Debian testing (forky); its stable-release packages run there.
+  docker_suite="$(docker_repository_suite "$ID" "${UBUNTU_CODENAME:-$VERSION_CODENAME}")"
   if ! curl -fsI "https://download.docker.com/linux/${ID}/dists/${docker_suite}/Release" >/dev/null; then
-    log "Docker has no ${docker_suite} repo; using trixie"
-    docker_suite="trixie" # shortcut: hardcoded stable; bump when Debian releases forky or Docker adds it
+    log "Cannot reach Docker's ${ID}/${docker_suite} repository; check network and release support"
+    exit 1
   fi
   sudo install -m 0755 -d /etc/apt/keyrings
   curl -fsSL "https://download.docker.com/linux/${ID}/gpg" | sudo tee /etc/apt/keyrings/docker.asc >/dev/null
@@ -123,9 +141,6 @@ if [[ ! -x "$USER_HOME/.local/bin/mise" ]]; then
   rm -rf "$tmp_dir"
 fi
 
-log "Installing uv"
-env PATH="$USER_HOME/.local/bin:$PATH" "$USER_HOME/.local/bin/mise" use --global --yes uv
-
 # Native binary on the system PATH (Debian only packages chezmoi from forky on).
 log "Installing chezmoi"
 if ! command -v chezmoi >/dev/null 2>&1; then
@@ -151,7 +166,7 @@ if [[ -f "$SYSINIT_THEME/splash.png" ]]; then
 fi
 
 log "Completing bootstrap"
-touch "$BOOTSTRAP_SENTINEL"
+cat /proc/sys/kernel/random/boot_id > "$BOOTSTRAP_SENTINEL"
 sudo rm -f /etc/issue.d/sysinit.issue
 
 if [[ -n "${DOTFILES_REPO:-}" ]]; then

@@ -7,13 +7,12 @@ SEED_TEMPLATE="$PROJECT_DIR/seed/user-data"
 
 # shellcheck source=scripts/lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
+configure_install_inputs
 
 USER_NAME="${USER_NAME:-devops}"
 USER_PASSWORD="${USER_PASSWORD:-devops}"
 # debian (trixie generic cloud image) or ubuntu (UBUNTU_RELEASE server cloud image)
 DISTRO="${DISTRO:-debian}"
-# chezmoi's desktop answer: hyprland, i3 or none
-DESKTOP="${DESKTOP:-none}"
 UBUNTU_RELEASE="${UBUNTU_RELEASE:-26.04}"
 
 OUTPUT_IMAGE="${OUTPUT_IMAGE:-$PROJECT_DIR/sysinit-$DISTRO-cloud.qcow2}"
@@ -26,8 +25,8 @@ case "$DISTRO" in
     SUMS_FILE="SHA512SUMS"
     SUM_CMD=sha512sum
     IMAGE_NAME="debian-13-generic-amd64.qcow2"
-    # Hyprland and Quickshell only exist in testing.
-    [[ "$DESKTOP" == hyprland ]] && UPGRADE_SUITE=forky
+    # Match the hardware install, independent of desktop selection.
+    UPGRADE_SUITE=forky
     ;;
   ubuntu)
     BASE_URL="https://cloud-images.ubuntu.com/releases/$UBUNTU_RELEASE/release"

@@ -15,6 +15,7 @@ RUN apt-get update && \
       libnss-wrapper \
       openssh-client \
       openssl \
+      ovmf \
       python3 \
       qemu-system-x86 \
       qemu-utils \

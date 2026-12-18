@@ -14,6 +14,7 @@ TEST_DISK="${TEST_DISK:-}"
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-300}"
 SERIAL_LOG="$(mktemp /tmp/sysinit-serial-XXXXXX.log)"
 QEMU_PID=""
+BOOT_ONLY="${BOOT_ONLY:-0}"
 
 cleanup() {
   if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null; then
@@ -31,6 +32,11 @@ preflight_checks() {
     command -v "$cmd" &>/dev/null || { echo "ERROR: $cmd not found"; exit 1; }
   done
 
+  if [[ "$BOOT_ONLY" == 1 ]]; then
+    [[ -n "$TEST_DISK" && -f "$TEST_DISK" ]] ||
+      { echo "ERROR: TEST_DISK must identify an installed VM disk" >&2; exit 1; }
+    return
+  fi
   if [[ -z "$ISO" ]]; then
     ISO="$(resolve_sysinit_iso "$PROJECT_DIR")" || { echo "ERROR: Failed to determine sysinit ISO name"; exit 1; }
   fi
@@ -48,11 +54,14 @@ run_installer() {
   echo "Creating disk: $TEST_DISK"
   mkdir -p "$(dirname "$TEST_DISK")"
   rm -f "$TEST_DISK"
-  qemu-img create -f qcow2 "$TEST_DISK" 20G
+  rm -f "$TEST_DISK.uefi/vars.fd"
+  set_firmware_args "$TEST_DISK.uefi"
+  qemu-img create -f qcow2 "$TEST_DISK" 40G
 
   echo "Starting installer (up to ${INSTALL_TIMEOUT}s) ..."
   qemu-system-x86_64 \
-    -enable-kvm \
+    "${KVM_ARGS[@]}" \
+    "${FIRMWARE_ARGS[@]}" \
     -m 4096 \
     -smp 2 \
     -drive "file=$ISO,media=cdrom,readonly=on" \
@@ -60,6 +69,7 @@ run_installer() {
     -netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22" \
     -device e1000,netdev=net0 \
     -device virtio-rng-pci \
+    -device virtio-vga \
     -serial "file:$SERIAL_LOG" \
     -boot once=d \
     -no-reboot \
@@ -90,7 +100,8 @@ boot_for_login() {
   echo ""
   echo "Booting installed disk..."
   qemu-system-x86_64 \
-    -enable-kvm \
+    "${KVM_ARGS[@]}" \
+    "${FIRMWARE_ARGS[@]}" \
     -m 4096 \
     -smp 2 \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
@@ -114,5 +125,7 @@ boot_for_login() {
 }
 
 preflight_checks
-run_installer
+set_kvm_args
+if [[ "$BOOT_ONLY" != 1 ]]; then run_installer; fi
+set_firmware_args "$TEST_DISK.uefi"
 boot_for_login

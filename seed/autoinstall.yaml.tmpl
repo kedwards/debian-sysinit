@@ -1,8 +1,8 @@
 # Ubuntu autoinstall (Subiquity), the counterpart of preseed.cfg.tmpl. One NoCloud seed per
 # boot menu entry is rendered by scripts/build-ubuntu.sh into /sysinit/<net>-<part>/user-data on the ISO:
 #   @@INTERACTIVE@@  screens still shown: network (Wi-Fi without baked-in credentials), storage (manual)
-#   @@NETWORK@@      install-time netplan config line, or removed (DHCP on wired, the default)
-#   @@STORAGE@@      whole disk (LVM), largest free space (dual-boot), or a default for the storage screen
+#   @@NETWORK@@      wired DHCP or baked-in Wi-Fi config, omitted for interactive Wi-Fi
+#   @@STORAGE@@      whole disk (LVM), or a default for the storage screen
 #   @@USER_NAME@@, @@PASSWORD_HASH@@, @@SSH_PUB_KEY@@
 autoinstall:
   version: 1
@@ -10,6 +10,15 @@ autoinstall:
   locale: en_US.UTF-8
   keyboard: {layout: us}
   timezone: Etc/UTC
+  # Extra packages are not all on the ISO; an offline install cannot complete.
+  apt:
+    preserve_sources_list: false
+    geoip: false
+    mirror-selection:
+      primary:
+        - uri: http://archive.ubuntu.com/ubuntu
+          arches: [amd64]
+    fallback: abort
   @@NETWORK@@
   @@STORAGE@@
   identity:
@@ -25,19 +34,31 @@ autoinstall:
   packages: [curl, git, gnupg, network-manager, os-prober, qemu-guest-agent]
   updates: security
   shutdown: reboot
+  error-commands:
+    - |
+      if [ -c /dev/virtio-ports/sysinit.installer-log ]; then
+        {
+          ip -brief address
+          ip -4 route
+          resolvectl status
+          python3 -c 'import yaml; data = yaml.safe_load(open("/autoinstall.yaml")); data = data.get("autoinstall", data); print("Network section loaded:", "network" in data, "APT fallback:", data.get("apt", {}).get("fallback"))'
+          journalctl --no-pager -n 80 --grep='^E:|^Err:|^Failed to fetch|^Could not resolve|^Temporary failure'
+          grep -E 'DEBUG subiquity.server.controllers.mirror:[0-9]+ (Skipping mirror check|Mirror checking|Mirror is not usable)|WARNING subiquity.server.controllers.mirror:' /var/log/installer/subiquity-server-debug.log || true
+          grep -E 'NetworkManager is enabled and no network|default routes|has_network|wait_initial_config|wait_for_apply' /var/log/installer/subiquity-server-debug.log || true
+          printf '\nSYSINIT_INSTALL_FAILED\n'
+        } > /dev/virtio-ports/sysinit.installer-log
+      fi
   # Mirrors the preseed late_command: desktop answer for chezmoi, passwordless sudo,
   # the first-boot bootstrap unit and the boot splash theme from /cdrom/sysinit/.
   late-commands:
     - |
       set -eu
       u=@@USER_NAME@@
-      desktop=hyprland
-      if grep -qw sysinit_desktop=i3 /proc/cmdline; then desktop=i3; fi
       mkdir -p /target/home/$u/.config/chezmoi
-      printf '[data]\n    desktop = "%s"\n' "$desktop" > /target/home/$u/.config/chezmoi/chezmoi.toml
+      printf '[data]\n    desktop = "@@DESKTOP@@"\n    work = @@WORK@@\n' > /target/home/$u/.config/chezmoi/chezmoi.toml
       printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$u" > /target/etc/sudoers.d/$u
       chmod 0440 /target/etc/sudoers.d/$u
-      mkdir -p /target/opt /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d /target/usr/share/plymouth/themes
+      mkdir -p /target/opt /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d /target/usr/share/plymouth/themes /target/etc/cloud/cloud.cfg.d
       printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue
       cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh
       cp -r /cdrom/sysinit/plymouth /target/usr/share/plymouth/themes/sysinit
@@ -46,6 +67,8 @@ autoinstall:
       chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh
       chmod 0644 /target/etc/systemd/system/sysinit-bootstrap.service /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf
       # Like Debian with network-manager: NetworkManager owns every interface (and the desktop's Wi-Fi panel works).
+      printf 'network: {config: disabled}\n' > /target/etc/cloud/cloud.cfg.d/subiquity-disable-cloudinit-networking.cfg
+      netplan set --root-dir /target ethernets.wired.critical=null
       printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > /target/etc/netplan/01-network-manager-all.yaml
       chmod 0600 /target/etc/netplan/01-network-manager-all.yaml
       printf 'GRUB_DISABLE_OS_PROBER=false\n' >> /target/etc/default/grub

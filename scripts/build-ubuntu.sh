@@ -7,6 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=scripts/lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
+DISTRO="${DISTRO:-ubuntu}"
+configure_install_inputs
 
 USER_NAME="${USER_NAME:-devops}"
 USER_PASSWORD="${USER_PASSWORD:-devops}"
@@ -72,6 +74,7 @@ render_autoinstall_variants() {
   # problems with Wi-Fi passphrases, keys or the password hash.
   TEMPLATE="$TEMPLATE" OUT_DIR="$WORK_DIR/sysinit" DISK="$DISK" USER_NAME="$USER_NAME" \
     PASSWORD_HASH="$password_hash" SSH_PUB_KEY="$ssh_pub_key" \
+    DESKTOP="$DESKTOP" WORK="$WORK" \
     WIFI_SSID="${WIFI_SSID:-}" WIFI_PSK="${WIFI_PSK:-}" python3 -I - <<'PY'
 import json, os
 
@@ -80,8 +83,11 @@ tmpl = open(e["TEMPLATE"]).read()
 disk = e["DISK"]
 storage = {
     "disk": {"layout": {"name": "lvm", "sizing-policy": "all", "match": {"path": disk}}},
-    "free": {"layout": {"name": "direct", "mode": "use_gap", "match": {"path": disk}}},
     "manual": {"layout": {"name": "direct"}},  # the default shown on the storage screen
+}
+wired_net = {
+    "version": 2,
+    "ethernets": {"wired": {"match": {"name": "e*"}, "dhcp4": True, "critical": True}},
 }
 wifi_net = None
 if e["WIFI_SSID"]:
@@ -93,7 +99,7 @@ if e["WIFI_SSID"]:
     }
 
 for net in ("wired", "wifi"):
-    for part in ("disk", "free", "manual"):
+    for part in ("disk", "manual"):
         interactive = []
         if net == "wifi" and not wifi_net:
             interactive.append("network")
@@ -101,12 +107,15 @@ for net in ("wired", "wifi"):
             interactive.append("storage")
         out = tmpl
         out = out.replace("@@INTERACTIVE@@", json.dumps(interactive))
-        net_line = "network: " + json.dumps(wifi_net) if net == "wifi" and wifi_net else ""
+        network = wifi_net if net == "wifi" else wired_net
+        net_line = "network: " + json.dumps(network) if network else ""
         out = out.replace("  @@NETWORK@@\n", f"  {net_line}\n" if net_line else "")
         out = out.replace("@@STORAGE@@", "storage: " + json.dumps(storage[part]))
         out = out.replace("@@PASSWORD_HASH@@", json.dumps(e["PASSWORD_HASH"]))
         out = out.replace("@@SSH_PUB_KEY@@", json.dumps(e["SSH_PUB_KEY"]))
         out = out.replace("@@USER_NAME@@", e["USER_NAME"])
+        out = out.replace("@@DESKTOP@@", e["DESKTOP"])
+        out = out.replace("@@WORK@@", e["WORK"])
         assert "@@" not in out.split("autoinstall:", 1)[1], "unrendered placeholder"
         # NoCloud seed per entry: cloud-init needs the #cloud-config header and a meta-data file.
         d = f'{e["OUT_DIR"]}/{net}-{part}'
@@ -118,8 +127,7 @@ PY
   render_iso_seed_files "$SEED_DIR" "$WORK_DIR/sysinit" "$USER_NAME" "${DOTFILES_REPO:-}"
 }
 
-# Same menu as the Debian ISO's GRUB: Ethernet/Hyprland installs on top, Wi-Fi and
-# i3 under "Advanced options". Ubuntu boots GRUB for both BIOS and UEFI.
+# Same four selected-desktop choices as Debian. Ubuntu boots GRUB for BIOS and UEFI.
 configure_grub() {
   echo "Configuring GRUB ..."
   xorriso -osirrox on -indev "$ISO_DOWNLOAD" -extract /boot/grub/grub.cfg "$WORK_DIR/grub.orig.cfg" \
@@ -135,46 +143,34 @@ configure_grub() {
 
   local wifi_label="WiFi"
   [[ -n "${WIFI_SSID:-}" ]] && wifi_label="WiFi, baked-in network"
-  local grub_cfg grub_top='' grub_adv='' grub_i3=''
+  local grub_cfg
   grub_cfg="$(grub_cfg_header '$prefix/sysinit/theme.txt')"$'\n'
 
-  local desktop desktop_label part part_label net net_label params entry
-  for desktop in hyprland i3; do
-    case "$desktop" in
-      hyprland) desktop_label="Hyprland" ;;
-      i3) desktop_label="i3" ;;
+  local desktop_label part part_label net net_label params entry
+  case "$DESKTOP" in
+    hyprland) desktop_label="Hyprland" ;;
+    i3) desktop_label="i3" ;;
+    none) desktop_label="Headless" ;;
+  esac
+  for part in disk manual; do
+    case "$part" in
+      disk) part_label="ERASES WHOLE DISK" ;;
+      manual) part_label="choose partitions" ;;
     esac
-    for part in disk free manual; do
-      case "$part" in
-        disk) part_label="ERASES WHOLE DISK" ;;
-        free) part_label="dual-boot, free space" ;;
-        manual) part_label="dual-boot, choose partitions" ;;
+    for net in wired wifi; do
+      case "$net" in
+        wired) net_label="Ethernet" ;;
+        wifi) net_label="$wifi_label" ;;
       esac
-      for net in wired wifi; do
-        case "$net" in
-          wired) net_label="Ethernet" ;;
-          wifi) net_label="$wifi_label" ;;
-        esac
-        # NoCloud seed on the ISO (`\;` is GRUB's escape for the `;`); `autoinstall` skips the
-        # "continue with autoinstall?" confirmation.
-        params="autoinstall ds=nocloud\\;s=/cdrom/sysinit/$net-$part/"
-        [[ "$desktop" == i3 ]] && params+=" sysinit_desktop=i3"
-        entry=$'\n'"menuentry \"$desktop_label - $part_label ($net_label)\" {"$'\n'
-        entry+="    linux $kernel $params ---"$'\n'
-        entry+="    initrd $initrd"$'\n}\n'
-        case "$desktop:$net" in
-          hyprland:wired) grub_top+="$entry" ;;
-          hyprland:wifi) grub_adv+="$entry" ;;
-          i3:*) grub_i3+="$entry" ;;
-        esac
-      done
+      # NoCloud seed on the ISO (`\;` is GRUB's escape for the `;`); `autoinstall` skips the
+      # "continue with autoinstall?" confirmation.
+      params="autoinstall ds=nocloud\\;s=/cdrom/sysinit/$net-$part/"
+      entry=$'\n'"menuentry \"$desktop_label - $part_label ($net_label)\" {"$'\n'
+      entry+="    linux $kernel $params ---"$'\n'
+      entry+="    initrd $initrd"$'\n}\n'
+      grub_cfg+="$entry"
     done
   done
-
-  grub_cfg+="$grub_top"
-  grub_cfg+=$'\nsubmenu "Advanced options (Wi-Fi, i3)" --hotkey=a {\n'"$grub_adv"
-  grub_cfg+=$'\nsubmenu "i3" {\n'"$grub_i3"$'}\n'
-  grub_cfg+=$'}\n'
   printf '%s' "$grub_cfg" > "$WORK_DIR/grub.cfg"
 
   # Keep the ISO's integrity check (md5sum.txt) right for the replaced grub.cfg.

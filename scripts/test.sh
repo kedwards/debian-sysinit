@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/common.sh
 source "$SCRIPT_DIR/lib/common.sh"
+configure_install_inputs
 
 # ---------------------------------------------------------------------------
 # Configuration — all overridable via environment
@@ -15,14 +16,19 @@ SSH_HOST="${SSH_HOST:-127.0.0.1}"
 SSH_PORT="${SSH_PORT:-2222}"
 SSH_USER="${SSH_USER:-devops}"
 KEEP_TEST_DISK="${KEEP_TEST_DISK:-0}"
-QEMU_DISPLAY="${QEMU_DISPLAY:-none}"
-# What the booted default menu entry should install: forky (or "ubuntu" for the Ubuntu ISO) with Hyprland pre-chosen for chezmoi.
+QEMU_DISPLAY="${QEMU_DISPLAY:-gtk}"
+# What the default menu entry should install: forky or Ubuntu, with the selected desktop.
 EXPECT_SUITE="${EXPECT_SUITE:-forky}"
-EXPECT_DESKTOP="${EXPECT_DESKTOP:-hyprland}"
+EXPECT_DESKTOP="${EXPECT_DESKTOP:-$DESKTOP}"
+FULL_PROVISION="${FULL_PROVISION:-0}"
+case "$FULL_PROVISION" in
+  0|1) ;;
+  *) echo "ERROR: FULL_PROVISION must be 0 or 1" >&2; exit 1 ;;
+esac
 
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-300}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}"
-BOOTSTRAP_TIMEOUT="${BOOTSTRAP_TIMEOUT:-1800}"
+BOOTSTRAP_TIMEOUT="${BOOTSTRAP_TIMEOUT:-3600}"
 
 # Determine ISO name dynamically if not provided
 if [[ -z "$ISO" ]]; then
@@ -40,7 +46,11 @@ else
 fi
 
 # Serial log captures installer + first-boot console output for debugging
-SERIAL_LOG="$(mktemp /tmp/sysinit-serial-XXXXXX.log)"
+mkdir -p "$PROJECT_DIR/build/test-logs"
+SERIAL_LOG="$(mktemp "$PROJECT_DIR/build/test-logs/${DISTRO}-iso-XXXXXX.log")"
+INSTALLER_LOG="${SERIAL_LOG%.log}-installer.log"
+FIRMWARE_DIR="$TEST_DISK.uefi"
+BOOT_ID=""
 
 # Test counters — initialised early so set -u never fires on them
 PASS=0
@@ -55,14 +65,21 @@ SSH_AUTH_SOCK_OVERRIDE=""
 
 # ---------------------------------------------------------------------------
 cleanup() {
+  local status=$?
+  if [[ $status -ne 0 ]]; then
+    ssh_cmd "sudo journalctl -u sysinit-bootstrap --no-pager -n 200" > "${SERIAL_LOG%.log}-journal.log" || true
+    printf '\nFailure logs: %s\n' "$SERIAL_LOG"
+  fi
   if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null; then
     kill "$QEMU_PID" 2>/dev/null || true
     wait "$QEMU_PID" 2>/dev/null || true
   fi
   if [[ "$REMOVE_TEST_DISK_ON_EXIT" == "1" && "$KEEP_TEST_DISK" != "1" ]]; then
     rm -f "$TEST_DISK"
+    rm -rf "$FIRMWARE_DIR"
   fi
-  rm -f "$SERIAL_LOG"
+  if [[ $status -eq 0 ]]; then rm -f "$SERIAL_LOG" "$INSTALLER_LOG"; fi
+  return "$status"
 }
 trap cleanup EXIT
 
@@ -77,6 +94,37 @@ preflight_checks() {
     echo "ERROR: ISO not found — set TEST_ISO or run scripts/build.sh first"
     exit 1
   }
+}
+
+check_installer_failure() {
+  if [[ -f "$INSTALLER_LOG" ]] && grep -q '^SYSINIT_INSTALL_FAILED$' "$INSTALLER_LOG"; then
+    printf '\nERROR: Installer failed. Diagnostics: %s\n' "$INSTALLER_LOG" >&2
+    cat "$INSTALLER_LOG"
+    return 1
+  fi
+}
+
+wait_for_desktop() {
+  echo "Waiting for provisioning reboot and desktop readiness ..."
+  local elapsed=0 current_boot
+  while :; do
+    if [[ -z "$BOOT_ID" ]]; then
+      BOOT_ID="$(ssh_cmd cat /opt/sysinit/.bootstrapped || true)"
+    fi
+    current_boot="$(ssh_cmd cat /proc/sys/kernel/random/boot_id || true)"
+    if [[ -n "$BOOT_ID" && -n "$current_boot" && "$current_boot" != "$BOOT_ID" ]] &&
+      ssh_cmd "test -f /opt/sysinit/.bootstrapped"; then
+      if [[ "$DESKTOP" == none ]] || ssh_cmd "systemctl is-active display-manager"; then
+        return 0
+      fi
+    fi
+    if [[ $elapsed -ge $BOOTSTRAP_TIMEOUT ]]; then
+      echo "ERROR: Timed out waiting for the provisioned system after reboot" >&2
+      return 1
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -142,18 +190,25 @@ run_installer() {
   echo "Creating test disk: $TEST_DISK"
   mkdir -p "$(dirname "$TEST_DISK")"
   rm -f "$TEST_DISK"
-  qemu-img create -f qcow2 "$TEST_DISK" 20G
+  rm -f "$FIRMWARE_DIR/vars.fd"
+  set_firmware_args "$FIRMWARE_DIR"
+  qemu-img create -f qcow2 "$TEST_DISK" 40G
 
   echo "Starting installer (up to ${INSTALL_TIMEOUT}s) ..."
   qemu-system-x86_64 \
-    -enable-kvm \
+    "${KVM_ARGS[@]}" \
+    "${FIRMWARE_ARGS[@]}" \
     -m 4096 \
     -smp 2 \
     -drive "file=$ISO,media=cdrom,readonly=on" \
+    -chardev "file,id=installer-log,path=$INSTALLER_LOG" \
+    -device virtio-serial-pci \
+    -device virtserialport,chardev=installer-log,name=sysinit.installer-log \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
     -netdev "user,id=net0,hostfwd=tcp:${SSH_HOST}:${SSH_PORT}-:22" \
     -device e1000,netdev=net0 \
     -device virtio-rng-pci \
+    -device virtio-vga \
     -serial "file:$SERIAL_LOG" \
     -boot once=d \
     -no-reboot \
@@ -163,6 +218,7 @@ run_installer() {
 
   local elapsed=0
   while kill -0 "$QEMU_PID" 2>/dev/null; do
+    check_installer_failure
     sleep 10
     elapsed=$((elapsed + 10))
     printf "\r  ...%ss elapsed" "$elapsed"
@@ -176,6 +232,7 @@ run_installer() {
   done
 
   wait "$QEMU_PID" || true
+  check_installer_failure
   QEMU_PID=""
   echo ""
   echo "  Installer finished after ${elapsed}s"
@@ -187,13 +244,15 @@ run_installer() {
 boot_installed_disk() {
   echo "Booting installed disk ..."
   qemu-system-x86_64 \
-    -enable-kvm \
+    "${KVM_ARGS[@]}" \
+    "${FIRMWARE_ARGS[@]}" \
     -m 4096 \
     -smp 2 \
     -drive "file=$TEST_DISK,format=qcow2,if=virtio" \
     -netdev "user,id=net0,hostfwd=tcp:${SSH_HOST}:${SSH_PORT}-:22" \
     -device e1000,netdev=net0 \
     -device virtio-rng-pci \
+    -device virtio-vga \
     -serial "file:$SERIAL_LOG" \
     -display "$QEMU_DISPLAY" \
     &
@@ -258,9 +317,19 @@ run_assertions() {
   assert       "interfaces has only loopback"        "! grep -qE '^(auto|allow-hotplug|iface) +[^l]' /etc/network/interfaces"
   assert       "installed suite is ${EXPECT_SUITE}"      "grep -qw ${EXPECT_SUITE} /etc/os-release"
   assert       "chezmoi desktop is ${EXPECT_DESKTOP}"    "grep -q 'desktop = \"${EXPECT_DESKTOP}\"' ~/.config/chezmoi/chezmoi.toml"
+  assert       "chezmoi work is ${WORK}"              "grep -q 'work = ${WORK}' ~/.config/chezmoi/chezmoi.toml"
+  if [[ "${FIRMWARE:-uefi}" == uefi ]]; then
+    assert     "installed system boots with UEFI"     "test -d /sys/firmware/efi"
+  fi
+  if [[ "$FULL_PROVISION" == 1 ]]; then
+    assert     "dotfiles source was initialized"      "test -d ~/.local/share/chezmoi/.git"
+    if [[ "$DESKTOP" != none ]]; then
+      assert   "display manager active after reboot" "systemctl is-active display-manager"
+    fi
+  fi
   assert       "bootstrap sentinel exists"           "test -f /opt/sysinit/.bootstrapped"
   assert       "bootstrap script installed"          "test -x /usr/local/lib/sysinit/bootstrap.sh"
-  assert_output "boot splash theme is sysinit"       "sysinit" "/usr/sbin/plymouth-set-default-theme"
+  assert       "boot splash theme is sysinit"        "if test -x /usr/sbin/plymouth-set-default-theme; then test \"\$(/usr/sbin/plymouth-set-default-theme)\" = sysinit; else test \"\$(readlink -f /usr/share/plymouth/themes/default.plymouth)\" = /usr/share/plymouth/themes/sysinit/sysinit.plymouth; fi"
   assert       "boot splash on next boot cmdline"    "grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=.*splash' /etc/default/grub && sudo grep -qw splash /boot/grub/grub.cfg"
   assert       "mise installed"                      "test -x \$HOME/.local/bin/mise"
   assert       "chezmoi installed"                   "test -x /usr/local/bin/chezmoi"
@@ -272,7 +341,9 @@ run_assertions() {
   assert       "$SSH_USER has NOPASSWD sudo"         "sudo -n true"
   assert       "authorized_keys present"             "test -s \$HOME/.ssh/authorized_keys"
   assert_output "home directory owner"               "$SSH_USER" "stat -c %U \$HOME"
-  assert       "bootstrap service active/exited"     "systemctl is-active sysinit-bootstrap.service"
+  if [[ "$FULL_PROVISION" == 0 ]]; then
+    assert     "bootstrap service active/exited"     "systemctl is-active sysinit-bootstrap.service"
+  fi
   assert       "bootstrap service not failed"        "! systemctl is-failed sysinit-bootstrap.service"
   assert       "/opt/sysinit owned by $SSH_USER"     "[ \"\$(stat -c %U /opt/sysinit)\" = $SSH_USER ]"
 
@@ -292,7 +363,11 @@ run_assertions() {
 # ---------------------------------------------------------------------------
 preflight_checks
 setup_ssh_test_auth
+set_kvm_args
 run_installer
 boot_installed_disk
 wait_for_bootstrap
+if [[ "$FULL_PROVISION" == 1 ]]; then
+  wait_for_desktop
+fi
 run_assertions
