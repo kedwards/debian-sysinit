@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def bash(script, **env):
         ["bash", "-eu", "-o", "pipefail", "-c",
          f'source "{ROOT}/scripts/lib/common.sh"\n{script}'],
         env={**os.environ, "DISTRO": "debian", "DESKTOP": "", "WORK": "false",
-             "UBUNTU_RELEASE": "26.04", "AUTO_INSTALL": "0",
+             "UBUNTU_RELEASE": "26.04", "AUTO_INSTALL": "0", "PLYMOUTH_THEME": "none",
              "WIFI_SSID": "", "WIFI_PSK": "", **env},
         text=True, capture_output=True,
     )
@@ -48,21 +49,21 @@ class InstallerConfigTests(unittest.TestCase):
                 f"#!{sys.executable}\nimport json, os, sys\n"
                 "with open(os.environ['CAPTURE'], 'a') as stream:\n"
                 " json.dump({'args': sys.argv[1:], 'env': {key: os.getenv(key) "
-                "for key in ['QEMU_DISPLAY', 'INSTALL_TIMEOUT', 'TEST_ISO', 'TEST_DISK']}}, stream)\n"
+                "for key in ['QEMU_DISPLAY', 'INSTALL_TIMEOUT', 'TEST_ISO', 'TEST_DISK', 'PLYMOUTH_THEME']}}, stream)\n"
                 " stream.write('\\n')\n"
             )
             recorder.chmod(0o755)
             capture = directory / "calls.jsonl"
             env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}",
                    "CAPTURE": str(capture)}
-            for key in ["QEMU_DISPLAY", "INSTALL_TIMEOUT"]:
+            for key in ["QEMU_DISPLAY", "INSTALL_TIMEOUT", "PLYMOUTH_THEME"]:
                 env.pop(key, None)
             for task, distro, overrides, display, timeout in [
                 ("iso:test", "ubuntu", [], "gtk", "900"),
                 ("iso:test", "debian", [], "gtk", "600"),
                 ("cloud:test", "ubuntu", [], "gtk", None),
                 ("iso:test", "ubuntu",
-                 ["QEMU_DISPLAY=none", "INSTALL_TIMEOUT=1200"], "none", "1200"),
+                 ["QEMU_DISPLAY=none", "INSTALL_TIMEOUT=1200", "PLYMOUTH_THEME=reach"], "none", "1200"),
             ]:
                 with self.subTest(task=task, distro=distro, overrides=overrides):
                     capture.unlink(missing_ok=True)
@@ -75,6 +76,7 @@ class InstallerConfigTests(unittest.TestCase):
                     call = json.loads(capture.read_text().splitlines()[-1])
                     self.assertEqual(call["args"][:2], ["--host", "--agent"])
                     self.assertEqual(call["env"]["QEMU_DISPLAY"], display)
+                    self.assertEqual(call["env"]["PLYMOUTH_THEME"], "reach" if overrides else "none")
                     if timeout:
                         self.assertEqual(call["env"]["INSTALL_TIMEOUT"], timeout)
                         self.assertFalse(call["env"]["TEST_ISO"].startswith("/workspace/"))
@@ -111,6 +113,316 @@ class InstallerConfigTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, expected)
 
+    def test_theme_selection_defaults_to_none_and_rejects_unknown_names(self):
+        for theme in ["", "none", "personal", "reach"]:
+            result = bash(
+                'configure_install_inputs; printf "%s" "$PLYMOUTH_THEME"',
+                PLYMOUTH_THEME=theme,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, theme or "none")
+        self.assertNotEqual(
+            bash("configure_install_inputs", PLYMOUTH_THEME="../reach").returncode, 0,
+        )
+
+    def test_iso_stages_only_the_selected_theme(self):
+        for theme in ["none", "personal", "reach"]:
+            with self.subTest(theme=theme), tempfile.TemporaryDirectory() as tmp:
+                result = bash(
+                    f'render_iso_seed_files "{ROOT}/seed" "{tmp}" tester owner/dotfiles',
+                    PLYMOUTH_THEME=theme,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                unit = (Path(tmp) / "sysinit-bootstrap.service").read_text()
+                self.assertIn(f"Environment=PLYMOUTH_THEME={theme}", unit)
+                share = Path(tmp) / "share"
+                self.assertTrue(share.is_dir(), "late commands copy share/. unconditionally")
+                files = [path for path in share.rglob("*") if path.is_file()]
+                if theme == "none":
+                    self.assertEqual(files, [])
+                    continue
+                self.assertEqual(
+                    {path.relative_to(share).parts[:3] for path in files},
+                    {("plymouth", "themes", theme), ("grub", "themes", theme)},
+                )
+                grub = share / "grub/themes" / theme
+                self.assertIn('desktop-image: "splash.jpg"', (grub / "theme.txt").read_text())
+                self.assertIn("Booting the highlighted entry", (grub / "theme.txt").read_text())
+                self.assertEqual(
+                    (grub / "splash.jpg").read_bytes(),
+                    (ROOT / f"reach-splash-assets/{theme}/{theme}-grub-1920x1080.jpg").read_bytes(),
+                )
+                theme_dir = share / "plymouth/themes" / theme
+                descriptor = (theme_dir / f"{theme}.plymouth").read_text()
+                self.assertIn(f"ImageDir=/usr/share/plymouth/themes/{theme}", descriptor)
+                self.assertIn(f"/{theme}/{theme}.script", descriptor)
+                self.assertFalse(any(path.suffix in [".svg", ".md"] for path in files))
+                script = (theme_dir / f"{theme}.script").read_text()
+                # Bootstrap progress (`plymouth display-message`) must reach the splash.
+                self.assertIn("Plymouth.SetMessageFunction(", script)
+                # Boot status updates are systemd unit names; the splash keeps its static line.
+                self.assertNotIn("Plymouth.SetUpdateStatusFunction(", script)
+                # Every image the script loads ships with the theme.
+                images = set(re.findall(r'Image\("([^"]+)"\)', script))
+                self.assertIn("background.png", images)
+                for image in images:
+                    self.assertTrue((theme_dir / image).is_file(), image)
+                self.assertEqual(theme == "reach", (theme_dir / "reach-mark.png").is_file())
+
+    def test_cloud_embeds_only_selected_theme_files(self):
+        for theme in ["none", "personal", "reach"]:
+            with self.subTest(theme=theme), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "user-data"
+                result = bash(
+                    f'render_cloud_init_user_data "{ROOT}/seed/user-data" "{output}" '
+                    'tester unused "ssh-ed25519 AAAA test" owner/dotfiles i3 forky',
+                    PLYMOUTH_THEME=theme,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                content = output.read_text()
+                self.assertIn(f"Environment=PLYMOUTH_THEME={theme}", content)
+                files = [
+                    json.loads(line[4:]) for line in content.splitlines()
+                    if line.startswith("  - {")
+                ]
+                if theme == "none":
+                    self.assertEqual(files, [])
+                else:
+                    self.assertTrue(files, "cloud seed must include actual theme assets")
+                    expected = f"/usr/share/plymouth/themes/{theme}/"
+                    grub = f"/usr/share/grub/themes/{theme}/"
+                    self.assertTrue(all(
+                        entry["path"].startswith((expected, grub)) for entry in files
+                    ))
+                    self.assertIn(grub + "theme.txt", [entry["path"] for entry in files])
+                    self.assertIn(grub + "splash.jpg", [entry["path"] for entry in files])
+                    descriptor = next(
+                        entry for entry in files if entry["path"].endswith(".plymouth")
+                    )
+                    self.assertEqual(descriptor["encoding"], "b64")
+                    self.assertIn(
+                        expected.encode(), base64.b64decode(descriptor["content"]),
+                    )
+
+    def test_boot_menu_uses_selected_artwork_or_no_custom_art(self):
+        for theme in ["none", "personal", "reach"]:
+            with self.subTest(theme=theme), tempfile.TemporaryDirectory() as tmp:
+                result = bash(
+                    f'write_grub_theme "{ROOT}/seed" "{tmp}/grub"; '
+                    'grub_cfg_header /custom/theme.txt',
+                    PLYMOUTH_THEME=theme,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if theme == "none":
+                    self.assertFalse((Path(tmp) / "grub").exists())
+                    self.assertNotIn("set theme=", result.stdout)
+                else:
+                    self.assertIn("set theme=/custom/theme.txt", result.stdout)
+                    theme_txt = (Path(tmp) / "grub/theme.txt").read_text()
+                    self.assertIn("Installing the highlighted entry", theme_txt)
+                    # Every font the theme names ships as a .pf2 with that internal
+                    # name, and the ISO header loads it before setting the theme.
+                    shipped = {}
+                    for pf2 in (Path(tmp) / "grub").glob("*.pf2"):
+                        data = pf2.read_bytes()
+                        at = data.index(b"NAME") + 4
+                        size = int.from_bytes(data[at:at + 4], "big")
+                        shipped[data[at + 4:at + 4 + size].rstrip(b"\0").decode()] = pf2.name
+                    wanted = set(re.findall(r'font = "([^"]+)"', theme_txt))
+                    self.assertTrue(wanted)
+                    self.assertLessEqual(wanted, set(shipped))
+                    header = result.stdout
+                    for name in wanted:
+                        self.assertIn(f"loadfont /custom/{shipped[name]}", header)
+                        self.assertLess(
+                            header.index(f"loadfont /custom/{shipped[name]}"),
+                            header.index("set theme="),
+                        )
+                    self.assertEqual(
+                        (Path(tmp) / "grub/splash.jpg").read_bytes(),
+                        (ROOT / f"reach-splash-assets/{theme}/{theme}-grub-1920x1080.jpg").read_bytes(),
+                    )
+
+    def test_grub_splash_jpegs_are_baseline(self):
+        # GRUB's jpeg module decodes only baseline (SOF0) JPEGs; a progressive
+        # (SOF2) file fails the theme load with "error: invalid argument".
+        for path in sorted((ROOT / "reach-splash-assets").glob("*/*.jpg")):
+            with self.subTest(path=path.name):
+                data = path.read_bytes()
+                index, frames = 2, []
+                while index + 4 <= len(data) and data[index] == 0xFF:
+                    marker = data[index + 1]
+                    if marker == 0xDA:  # start of scan: frame header seen by now
+                        break
+                    if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                        frames.append(marker)
+                    index += 2 + int.from_bytes(data[index + 2:index + 4], "big")
+                self.assertEqual(frames, [0xC0])
+
+    def test_grub_drop_in_shows_themed_menu_and_keeps_serial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "etc/default").mkdir(parents=True)
+            (root / "etc/default/grub").write_text("GRUB_TIMEOUT=5\n")
+            theme = root / "usr/share/grub/themes/reach"
+            theme.mkdir(parents=True)
+            (theme / "theme.txt").write_text("")
+            body = (
+                function("seed/bootstrap.sh", "configure_grub_theme")
+                .replace("/etc/default", f"{tmp}/etc/default")
+                .replace("/usr/share/grub", f"{tmp}/usr/share/grub")
+            )
+            result = bash(
+                body + '\nsudo() { "$@"; }\nconfigure_grub_theme',
+                PLYMOUTH_THEME="reach",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            drop_in = root / "etc/default/grub.d/99-sysinit-theme.cfg"
+            for before, output, terminal_input in [
+                ("", "gfxterm", ""),
+                # Debian cloud image
+                ('GRUB_TERMINAL_OUTPUT="gfxterm serial"; GRUB_TIMEOUT=0', "gfxterm serial", ""),
+                ('GRUB_TERMINAL="console serial"', "gfxterm serial", "console serial"),
+                ('GRUB_TERMINAL=console; GRUB_TIMEOUT_STYLE=hidden', "gfxterm", "console"),
+            ]:
+                with self.subTest(before=before):
+                    shown = subprocess.run(
+                        ["sh", "-c", f'{before}\n. "{drop_in}"\n'
+                         'printf "%s|%s|%s|%s|%s|%s|%s" "$GRUB_THEME" "$GRUB_TIMEOUT" '
+                         '"$GRUB_TIMEOUT_STYLE" "${GRUB_TERMINAL:-}" '
+                         '"$GRUB_TERMINAL_OUTPUT" "${GRUB_TERMINAL_INPUT:-}" "$GRUB_GFXMODE"'],
+                        text=True, capture_output=True, check=True,
+                    ).stdout
+                    self.assertEqual(
+                        shown,
+                        f"{theme}/theme.txt|5|menu||{output}|{terminal_input}"
+                        "|1920x1080,1280x720,auto",
+                    )
+            # Without shipped GRUB theme files (e.g. bootstrap.sh run on its own) nothing is written.
+            drop_in.unlink()
+            (theme / "theme.txt").unlink()
+            result = bash(body + '\nsudo() { "$@"; }\nconfigure_grub_theme', PLYMOUTH_THEME="reach")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(drop_in.exists())
+
+    def test_install_time_boot_theme_is_complete_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "bin"
+            binary.mkdir()
+            (root / "etc/default").mkdir(parents=True)
+            grub = root / "etc/default/grub"
+            grub.write_text('GRUB_CMDLINE_LINUX_DEFAULT=" splash"\nGRUB_CMDLINE_LINUX="console=ttyS0"\n')
+            share = root / "usr/share"
+            result = bash(f'stage_theme_files "{ROOT}/seed" "{share}"', PLYMOUTH_THEME="reach")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ["plymouth-set-default-theme"]:
+                (binary / name).write_text("#!/bin/sh\nexit 0\n")
+                (binary / name).chmod(0o755)
+            # sudo runs file edits inside the sandbox and records everything.
+            (binary / "sudo").write_text('''#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$COMMAND_LOG"
+case "$1" in
+  mkdir|tee|sed|rm) for arg in "$@"; do [[ "$arg" != /* || "$arg" == "$SANDBOX"/* ]] || exit 99; done; "$@" ;;
+esac
+''')
+            (binary / "sudo").chmod(0o755)
+            script = root / "bootstrap.sh"
+            text = (ROOT / "seed/bootstrap.sh").read_text()
+            for path in ["/etc/default", "/etc/systemd/system", "/var/lib/sysinit",
+                         "/usr/share/plymouth/themes", "/usr/share/grub/themes", "/opt/sysinit"]:
+                text = text.replace(path, f"{tmp}{path}")
+            script.write_text(text)
+            log = root / "commands"
+            env = {**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
+                   "PLYMOUTH_THEME": "reach", "SANDBOX": tmp, "COMMAND_LOG": str(log)}
+            for run in [1, 2]:
+                log.write_text("")
+                result = subprocess.run(["bash", str(script), "--boot-theme"],
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = log.read_text()
+                self.assertIn("apt-get install -y plymouth plymouth-themes", commands)
+                self.assertIn("plymouth-set-default-theme reach", commands)
+                for unit in ["plymouth-quit", "plymouth-quit-wait"]:
+                    hold = root / f"etc/systemd/system/{unit}.service.d/sysinit-first-boot.conf"
+                    self.assertIn(f"ConditionPathExists={tmp}/opt/sysinit/.bootstrapped", hold.read_text())
+                if run == 1:
+                    self.assertIn("update-initramfs -u", commands)
+                    self.assertIn("update-grub", commands)
+                else:
+                    # The first-boot bootstrap finds the stamp and skips the rebuilds.
+                    self.assertNotIn("update-initramfs", commands)
+                    self.assertNotIn("update-grub", commands)
+            self.assertEqual(
+                grub.read_text().splitlines()[0],
+                'GRUB_CMDLINE_LINUX_DEFAULT=" splash quiet loglevel=3 plymouth.ignore-serial-consoles"',
+            )
+            drop_in = (root / "etc/default/grub.d/99-sysinit-theme.cfg").read_text()
+            self.assertIn(f"GRUB_THEME={tmp}/usr/share/grub/themes/reach/theme.txt", drop_in)
+            self.assertIn(f"GRUB_BACKGROUND={tmp}/usr/share/grub/themes/reach/splash.jpg", drop_in)
+            self.assertIn("GRUB_GFXPAYLOAD_LINUX=keep", drop_in)
+
+    def test_no_theme_bootstrap_does_not_run_branding_commands(self):
+        result = bash(
+            function("seed/bootstrap.sh", "install_plymouth_theme") + '''
+sudo() { printf "unexpected branding command"; return 99; }
+set_plymouth_theme() { printf "unexpected theme selection"; return 99; }
+install_plymouth_theme
+''',
+            PLYMOUTH_THEME="none",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_complete_none_bootstrap_skips_all_branding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home/tester"
+            binary = home / ".local/bin"
+            binary.mkdir(parents=True)
+            (root / "etc/apt/sources.list.d").mkdir(parents=True)
+            (root / "etc/apt/apt.conf.d").mkdir()
+            (root / "etc/apt/sources.list.d/docker.sources").touch()
+            for name in ["mise", "chezmoi", "session-manager-plugin", "sessionmanagerplugin"]:
+                path = binary / name
+                path.write_text("#!/bin/sh\nexit 0\n")
+                path.chmod(0o755)
+            getent = binary / "getent"
+            getent.write_text('#!/bin/sh\nprintf "tester:x:1000:1000::%s:/bin/bash\\n" "$TEST_HOME"\n')
+            getent.chmod(0o755)
+            sudo = binary / "sudo"
+            sudo.write_text('''#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$COMMAND_LOG"
+case "$1" in
+  mkdir|tee)
+    [[ "${@: -1}" == "$SANDBOX/"* ]] || exit 99
+    "$@" ;;
+esac
+''')
+            sudo.chmod(0o755)
+            script = root / "bootstrap.sh"
+            script.write_text(
+                (ROOT / "seed/bootstrap.sh").read_text()
+                .replace("/opt/sysinit", f"{tmp}/opt/sysinit")
+                .replace("/etc/apt", f"{tmp}/etc/apt")
+            )
+            for repo in ["", "owner/dotfiles"]:
+                log = root / "commands"
+                log.write_text("")
+                result = subprocess.run(
+                    ["bash", str(script)],
+                    env={**os.environ, "PATH": f"{binary}:{os.environ['PATH']}",
+                         "PLYMOUTH_THEME": "none", "USER_NAME": "tester",
+                         "DOTFILES_REPO": repo, "SPLASH": "", "TEST_HOME": str(home),
+                         "SANDBOX": tmp, "COMMAND_LOG": str(log)},
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((root / "opt/sysinit/.bootstrapped").is_file())
+                for command in ["plymouth", "update-initramfs", "update-grub"]:
+                    self.assertNotIn(command, log.read_text())
+
     def test_invalid_inputs_are_rejected(self):
         for env in [
             {"DISTRO": "arch"}, {"WORK": "yes"}, {"DESKTOP": "typo"},
@@ -127,7 +439,7 @@ class InstallerConfigTests(unittest.TestCase):
             result = bash(
                 f'render_preseed_variants "{ROOT}/preseed.cfg.tmpl" "{tmp}" '
                 '/dev/vda tester unused "ssh-ed25519 AAAA test"',
-                DESKTOP="i3", WORK="true",
+                DESKTOP="i3", WORK="true", PLYMOUTH_THEME="reach",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             seeds = sorted(Path(tmp).glob("preseed-*.cfg"))
@@ -137,6 +449,11 @@ class InstallerConfigTests(unittest.TestCase):
             self.assertNotIn("debconf-set mirror/suite trixie", content)
             self.assertIn('desktop = "i3"', content)
             self.assertIn("work = true", content)
+            # The boot is themed in the target, before the resolver stub breaks chroot DNS,
+            # and a theming failure must not abort the install.
+            theme = "in-target env PLYMOUTH_THEME=reach /usr/local/lib/sysinit/bootstrap.sh --boot-theme || true;"
+            self.assertIn(theme, content)
+            self.assertLess(content.index(theme), content.index("apt-get install -y systemd-resolved"))
             self.assertNotIn("@@", "\n".join(
                 line for line in content.splitlines()
                 if not line.lstrip().startswith("#")
@@ -166,6 +483,7 @@ class InstallerConfigTests(unittest.TestCase):
                 SEED_DIR=str(ROOT / "seed"), WORK_DIR=tmp,
                 DISK="/dev/vda", USER_NAME="tester", USER_PASSWORD="unused",
                 SSH_PUBKEY="ssh-ed25519 AAAA test", DESKTOP="i3", WORK="true",
+                PLYMOUTH_THEME="personal",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             seeds = list(Path(tmp).glob("sysinit/*/user-data"))
@@ -192,6 +510,11 @@ class InstallerConfigTests(unittest.TestCase):
                 )
                 self.assertIn("network: {config: disabled}", rendered)
                 self.assertIn("subiquity-disable-cloudinit-networking.cfg", rendered)
+                self.assertIn(
+                    "curtin in-target -- env PLYMOUTH_THEME=personal "
+                    "/usr/local/lib/sysinit/bootstrap.sh --boot-theme || true",
+                    rendered,
+                )
             self.assertNotIn("@@", "\n".join(
                 line for line in content.splitlines()
                 if not line.lstrip().startswith("#")
@@ -207,6 +530,7 @@ class InstallerConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for subdir in ["isolinux", "boot/grub"]:
                 (Path(tmp) / subdir).mkdir(parents=True)
+            (Path(tmp) / "isolinux/vesamenu.c32").write_bytes(b"upstream BIOS menu module")
             result = bash(
                 function("scripts/build.sh", "configure_bootloaders")
                 + '\nconfigure_bootloaders',
@@ -215,6 +539,8 @@ class InstallerConfigTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             grub = (Path(tmp) / "boot/grub/grub.cfg").read_text()
             bios = (Path(tmp) / "isolinux/isolinux.cfg").read_text()
+            renderer = re.search(r"^ui (.+)$", bios, re.MULTILINE).group(1)
+            self.assertTrue((Path(tmp) / "isolinux" / renderer).is_file())
             self.assertEqual(grub.count("menuentry "), 4)
             self.assertNotIn("Hyprland", grub)
             self.assertNotIn("free space", grub)

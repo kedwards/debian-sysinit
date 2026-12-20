@@ -164,25 +164,29 @@ configure_bootloaders() {
   local wifi_label="WiFi"
   [[ -n "${WIFI_SSID:-}" ]] && wifi_label="WiFi, baked-in network"
 
-  # Menus over the Debian splash (seed/bootloaders), placed below the logo.
-  cp "$SEED_DIR/bootloaders/splash-640x480.png" "$ISO_EXTRACT/isolinux/splash.png"
   write_grub_theme "$SEED_DIR" "$ISO_EXTRACT/boot/grub/sysinit"
 
   local isolinux_cfg grub_cfg
-  isolinux_cfg=$'ui vesamenu.c32\ndefault install-wired-disk\n'
+  isolinux_cfg=$'ui vesamenu.c32\n'
+  if [[ "$PLYMOUTH_THEME" != none ]]; then
+    cp "$(dirname "$SEED_DIR")/reach-splash-assets/$PLYMOUTH_THEME/$PLYMOUTH_THEME-640x480.png" "$ISO_EXTRACT/isolinux/splash.png"
+    isolinux_cfg+=$'menu background splash.png\nmenu vshift 24\nmenu rows 4\n'
+    isolinux_cfg+=$'menu timeoutrow 1\nmenu tabmsgrow 0\nmenu cmdlinerow 29\n'
+  fi
+  isolinux_cfg+=$'default install-wired-disk\n'
   if [[ "${AUTO_INSTALL:-0}" == 1 ]]; then
     isolinux_cfg+=$'timeout 50\n'
   else
     isolinux_cfg+=$'timeout 0\n'
   fi
-  isolinux_cfg+=$'menu background splash.png\nmenu vshift 19\nmenu rows 7\nmenu margin 1\n'
-  isolinux_cfg+=$'menu timeoutrow 28\nmenu tabmsgrow 29\nmenu cmdlinerow 28\n'
-  isolinux_cfg+=$'menu color border * #00000000 #00000000 none\n'
-  isolinux_cfg+=$'menu color unsel * #ffc9d0e4 #00000000 none\n'
-  isolinux_cfg+=$'menu color sel * #ffff5c8a #80000000 none\n'
-  isolinux_cfg+=$'menu color timeout_msg * #ffc9d0e4 #00000000 none\n'
-  isolinux_cfg+=$'menu color timeout * #ffffffff #00000000 none\n'
-  isolinux_cfg+=$'menu color tabmsg * #ffc9d0e4 #00000000 none\n'
+  if [[ "$PLYMOUTH_THEME" != none ]]; then
+    isolinux_cfg+=$'menu color border * #00000000 #00000000 none\n'
+    isolinux_cfg+=$'menu color unsel * #ffc9d0e4 #00000000 none\n'
+    isolinux_cfg+=$'menu color sel * #ffff5c8a #80000000 none\n'
+    isolinux_cfg+=$'menu color timeout_msg * #ffc9d0e4 #00000000 none\n'
+    isolinux_cfg+=$'menu color timeout * #ffffffff #00000000 none\n'
+    isolinux_cfg+=$'menu color tabmsg * #ffc9d0e4 #00000000 none\n'
+  fi
   grub_cfg="$(grub_cfg_header '$prefix/sysinit/theme.txt')"$'\n'
 
   local desktop_label part part_label net net_label label params unattended id entry

@@ -20,6 +20,7 @@ services:
       DISTRO: ${DISTRO:-}
       UBUNTU_RELEASE: ${UBUNTU_RELEASE:-26.04}
       WORK: ${WORK:-false}
+      PLYMOUTH_THEME: ${PLYMOUTH_THEME:-none}
       FIRMWARE: ${FIRMWARE:-uefi}
       FULL_PROVISION: ${FULL_PROVISION:-0}
       OVMF_CODE: ${OVMF_CODE:-}

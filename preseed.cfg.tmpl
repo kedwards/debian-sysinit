@@ -65,7 +65,9 @@ popularity-contest popularity-contest/participate boolean false
 # The desktop matching the installed suite is pre-answered in the user's chezmoi
 # config, so `chezmoi init` (promptChoiceOnce) doesn't ask for it.
 # First boot without cloud-init: copy the bootstrap files rendered into /cdrom/sysinit/
-# and enable the service. systemd-resolved goes in last because installing it points
+# and enable the service. bootstrap.sh --boot-theme themes Plymouth and GRUB in the
+# target so the first boot is covered from GRUB on (the first-boot bootstrap retries if
+# it fails). systemd-resolved goes in last because installing it points
 # /etc/resolv.conf at a stub that only exists once the system boots.
 d-i preseed/late_command string \
     in-target sed -i '/cdrom/d' /etc/apt/sources.list; \
@@ -86,11 +88,12 @@ d-i preseed/late_command string \
     mkdir -p /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d; \
     printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue; \
     cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh; \
-    mkdir -p /target/usr/share/plymouth/themes; cp -r /cdrom/sysinit/plymouth /target/usr/share/plymouth/themes/sysinit; \
+    cp -r /cdrom/sysinit/share/. /target/usr/share/; \
     cp /cdrom/sysinit/sysinit-bootstrap.service /target/etc/systemd/system/sysinit-bootstrap.service; \
     cp /cdrom/sysinit/resolved-fallback-dns.conf /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \
     chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh; \
     chmod 0644 /target/etc/systemd/system/sysinit-bootstrap.service /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \
+    in-target env PLYMOUTH_THEME=@@PLYMOUTH_THEME@@ /usr/local/lib/sysinit/bootstrap.sh --boot-theme || true; \
     in-target apt-get install -y systemd-resolved; \
     in-target ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf; \
     in-target systemctl enable systemd-resolved.service sysinit-bootstrap.service

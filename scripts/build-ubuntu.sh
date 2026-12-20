@@ -74,7 +74,7 @@ render_autoinstall_variants() {
   # problems with Wi-Fi passphrases, keys or the password hash.
   TEMPLATE="$TEMPLATE" OUT_DIR="$WORK_DIR/sysinit" DISK="$DISK" USER_NAME="$USER_NAME" \
     PASSWORD_HASH="$password_hash" SSH_PUB_KEY="$ssh_pub_key" \
-    DESKTOP="$DESKTOP" WORK="$WORK" \
+    DESKTOP="$DESKTOP" WORK="$WORK" PLYMOUTH_THEME="$PLYMOUTH_THEME" \
     WIFI_SSID="${WIFI_SSID:-}" WIFI_PSK="${WIFI_PSK:-}" python3 -I - <<'PY'
 import json, os
 
@@ -116,6 +116,7 @@ for net in ("wired", "wifi"):
         out = out.replace("@@USER_NAME@@", e["USER_NAME"])
         out = out.replace("@@DESKTOP@@", e["DESKTOP"])
         out = out.replace("@@WORK@@", e["WORK"])
+        out = out.replace("@@PLYMOUTH_THEME@@", e["PLYMOUTH_THEME"])
         assert "@@" not in out.split("autoinstall:", 1)[1], "unrendered placeholder"
         # NoCloud seed per entry: cloud-init needs the #cloud-config header and a meta-data file.
         d = f'{e["OUT_DIR"]}/{net}-{part}'
@@ -182,11 +183,15 @@ configure_grub() {
 
 generate_iso() {
   echo "Building output ISO: $OUTPUT_ISO ..."
+  local theme_args=()
+  if [[ -d "$WORK_DIR/grub-theme" ]]; then
+    theme_args=(-map "$WORK_DIR/grub-theme" /boot/grub/sysinit)
+  fi
   rm -f "$OUTPUT_ISO"
   # replay keeps the original El Torito / hybrid MBR / GPT boot setup.
   xorriso -indev "$ISO_DOWNLOAD" -outdev "$OUTPUT_ISO" \
     -map "$WORK_DIR/sysinit" /sysinit \
-    -map "$WORK_DIR/grub-theme" /boot/grub/sysinit \
+    "${theme_args[@]}" \
     -map "$WORK_DIR/grub.cfg" /boot/grub/grub.cfg \
     -map "$WORK_DIR/md5sum.txt" /md5sum.txt \
     -boot_image any replay

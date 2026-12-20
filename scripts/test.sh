@@ -329,8 +329,16 @@ run_assertions() {
   fi
   assert       "bootstrap sentinel exists"           "test -f /opt/sysinit/.bootstrapped"
   assert       "bootstrap script installed"          "test -x /usr/local/lib/sysinit/bootstrap.sh"
-  assert       "boot splash theme is sysinit"        "if test -x /usr/sbin/plymouth-set-default-theme; then test \"\$(/usr/sbin/plymouth-set-default-theme)\" = sysinit; else test \"\$(readlink -f /usr/share/plymouth/themes/default.plymouth)\" = /usr/share/plymouth/themes/sysinit/sysinit.plymouth; fi"
-  assert       "boot splash on next boot cmdline"    "grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=.*splash' /etc/default/grub && sudo grep -qw splash /boot/grub/grub.cfg"
+  if [[ "$PLYMOUTH_THEME" != none ]]; then
+    assert     "Plymouth theme is $PLYMOUTH_THEME"   "if test -x /usr/sbin/plymouth-set-default-theme; then test \"\$(/usr/sbin/plymouth-set-default-theme)\" = $PLYMOUTH_THEME; else test \"\$(readlink -f /usr/share/plymouth/themes/default.plymouth)\" = /usr/share/plymouth/themes/$PLYMOUTH_THEME/$PLYMOUTH_THEME.plymouth; fi"
+    assert     "boot splash on next boot cmdline"   "grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=.*splash' /etc/default/grub && sudo grep -qw splash /boot/grub/grub.cfg"
+    assert     "splash ignores serial consoles"     "sudo grep -q 'plymouth.ignore-serial-consoles' /boot/grub/grub.cfg"
+    assert     "GRUB menu uses the theme"           "sudo grep -q 'set theme=.*/grub/themes/$PLYMOUTH_THEME/theme.txt' /boot/grub/grub.cfg"
+    assert     "quiet themed boot cmdline"          "sudo grep -E 'linux.*quiet.*loglevel=3' /boot/grub/grub.cfg >/dev/null && grep -q GRUB_GFXPAYLOAD_LINUX=keep /etc/default/grub.d/99-sysinit-theme.cfg"
+    assert     "first-boot splash hold released"    "test ! -e /etc/systemd/system/plymouth-quit-wait.service.d/sysinit-first-boot.conf && ! pgrep -x plymouthd"
+  else
+    assert     "no custom Plymouth theme staged"    "test ! -e /usr/share/plymouth/themes/reach/reach.plymouth && test ! -e /usr/share/plymouth/themes/personal/personal.plymouth"
+  fi
   assert       "mise installed"                      "test -x \$HOME/.local/bin/mise"
   assert       "chezmoi installed"                   "test -x /usr/local/bin/chezmoi"
   assert       "systemd-resolved active"             "systemctl is-active systemd-resolved"

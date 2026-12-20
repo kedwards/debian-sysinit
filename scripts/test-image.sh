@@ -6,6 +6,7 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 # shellcheck source=scripts/lib/cloud-image-test.sh
 source "$SCRIPT_DIR/lib/cloud-image-test.sh"
+configure_install_inputs
 
 DISTRO="${DISTRO:-debian}"
 IMAGE="${IMAGE:-$PROJECT_DIR/sysinit-$DISTRO-cloud.qcow2}"

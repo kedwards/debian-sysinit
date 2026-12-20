@@ -5,6 +5,8 @@
 #   @@USER_PASSWORD_HASH@@ — SHA-512 hash of USER_PASSWORD; enables console login
 #   @@DESKTOP@@            — chezmoi's desktop answer (hyprland, i3 or none), so `chezmoi init` doesn't ask
 #   @@UPGRADE_SUITE@@      — Debian suite to dist-upgrade to before bootstrap (forky for Hyprland), or empty
+#   @@PLYMOUTH_THEME@@     — boot splash theme for bootstrap.sh: reach, personal or none
+#   @@PLYMOUTH_FILES@@     — write_files entries for the selected theme's files (none: removed)
 #   @@SEED:<file>@@        — contents of seed/<file>, inserted with the line indentation.
 #                            The ISO install copies the same files in its late_command.
 
@@ -26,6 +28,7 @@ packages:
   - systemd-resolved
 
 write_files:
+  @@PLYMOUTH_FILES@@
   - path: /etc/systemd/resolved.conf.d/99-qemu-dns.conf
     permissions: "0644"
     content: |

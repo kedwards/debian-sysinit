@@ -9,6 +9,7 @@ vars:
   # Ubuntu 26.04 supports i3; newer Ubuntu and Debian Testing default to Hyprland.
   DESKTOP: '{{.DESKTOP | default (ternary "i3" "hyprland" (and (eq .DISTRO "ubuntu") (eq .UBUNTU_RELEASE "26.04")))}}'
   WORK: '{{.WORK | default "false"}}'
+  PLYMOUTH_THEME: '{{.PLYMOUTH_THEME | default "none"}}'
   FIRMWARE: '{{.FIRMWARE | default "uefi"}}'
   FULL_PROVISION: '{{.FULL_PROVISION | default "0"}}'
   BUILD_SCRIPT: '{{if eq .DISTRO "ubuntu"}}scripts/build-ubuntu.sh{{else}}scripts/build.sh{{end}}'
@@ -69,16 +70,17 @@ env:
   UBUNTU_RELEASE: "{{.UBUNTU_RELEASE}}"
   DESKTOP: "{{.DESKTOP}}"
   WORK: "{{.WORK}}"
+  PLYMOUTH_THEME: "{{.PLYMOUTH_THEME}}"
   FIRMWARE: "{{.FIRMWARE}}"
 
 tasks:
   config:test:
-    desc: Check installer rendering and configuration without Docker or a VM
+    desc: Check installer configuration without a VM
     cmds:
       - python3 scripts/test-config.py
 
   sysinit:builder:
-    desc: Build the workspace container image used for sysinit-iso workflows
+    desc: Build the ISO/image builder container
     # Always run: buildx reuses the layer cache, and a status/sources check only
     # tests whether the image exists, so Dockerfile edits would keep a stale one.
     cmds:
@@ -87,13 +89,13 @@ tasks:
       - docker buildx build --network host --allow network.host -t sysinit-iso-sysinit-iso:latest -f Dockerfile .
 
   sysinit:shell:
-    desc: Open an interactive bash shell inside the workspace container
+    desc: Open a shell in the builder container
     deps: [sysinit:builder]
     cmds:
       - '{{.CONTAINER_RUN}} bash'
 
   iso:build:
-    desc: Build the {{.DISTRO}} installer ISO with baked-in dotfiles (DOTFILES_REPO, default kedwards/dotfiles; DISTRO=debian|ubuntu)
+    desc: Build the {{.DISTRO | title}} installer ISO
     cmds:
       - task: iso:build:plain
         vars:
@@ -122,7 +124,7 @@ tasks:
       - '{{if .ISO_REPO}}{{else}}DOTFILES_REPO= {{end}}{{.CONTAINER_RUN}} --pubkey bash {{.BUILD_SCRIPT}}'
 
   iso:test:
-    desc: Test the {{.DISTRO}} installer with {{.FIRMWARE}} (FULL_PROVISION=1 also applies dotfiles)
+    desc: Test the {{.DISTRO | title}} installer and bootstrap
     deps:
       - task: iso:build:plain
         vars:
@@ -145,7 +147,7 @@ tasks:
       - '{{.CONTAINER_RUN}} --host --agent bash scripts/test.sh'
 
   iso:run:
-    desc: Install the {{.DISTRO}} ISO to {{.RUN_DISK_FILE}} (kept; replaced on the next run) with your dotfiles baked in and boot it for manual SSH login (host QEMU, builds with DISK=/dev/vda)
+    desc: Install {{.DISTRO | title}} in a fresh VM with dotfiles
     deps:
       - task: iso:build:plain
         vars:
@@ -166,7 +168,7 @@ tasks:
       - bash scripts/manual-test.sh
 
   iso:boot:
-    desc: Boot the system iso:run installed ({{.RUN_DISK_FILE}}), with SSH on localhost:{{.SSH_PORT}}
+    desc: Boot the installed {{.DISTRO | title}} VM
     preconditions:
       - sh: test -f {{.RUN_DISK_FILE}}
         msg: "{{.RUN_DISK_FILE}} not found; run 'task iso:run' first"
@@ -174,7 +176,7 @@ tasks:
       - BOOT_ONLY=1 TEST_DISK={{.RUN_DISK_FILE}} SSH_PORT={{.SSH_PORT}} QEMU_DISPLAY=gtk bash scripts/manual-test.sh
 
   cloud:build:
-    desc: Build the {{.DISTRO}} cloud image overlay and NoCloud seed with your dotfiles and DESKTOP={{.DESKTOP}} (DISTRO=debian|ubuntu)
+    desc: Prepare the {{.DISTRO | title}} cloud VM and seed
     cmds:
       - task: cloud:build:plain
         vars:
@@ -200,7 +202,7 @@ tasks:
       - '{{if .CLOUD_REPO}}{{else}}DOTFILES_REPO= {{end}}{{.CONTAINER_RUN}} --pubkey bash scripts/build-image.sh'
 
   cloud:test:
-    desc: Run the automated {{.DISTRO}} cloud image bootstrap test in a host VM (no dotfiles, no desktop)
+    desc: Test the {{.DISTRO | title}} cloud bootstrap
     deps:
       - task: cloud:build:plain
         vars:
@@ -222,13 +224,13 @@ tasks:
       - '{{.CONTAINER_RUN}} --host --agent bash scripts/test-image.sh'
 
   cloud:run:
-    desc: Build a fresh {{.DISTRO}} cloud VM with your dotfiles and DESKTOP={{.DESKTOP}}, then boot it (host QEMU, OpenGL display)
+    desc: Create and boot the {{.DISTRO | title}} cloud VM
     deps: [cloud:build]
     cmds:
       - task: cloud:boot
 
   cloud:boot:
-    desc: Boot the existing {{.DISTRO}} cloud VM ({{.CLOUD_IMAGE}}), SSH on localhost:{{.SSH_PORT}}
+    desc: Boot the existing {{.DISTRO | title}} cloud VM
     preconditions:
       - sh: test -f {{.CLOUD_IMAGE}} && test -f {{.CLOUD_SEED_ISO}}
         msg: "{{.CLOUD_IMAGE}} not found; run 'task cloud:run' first"
@@ -243,11 +245,11 @@ tasks:
         -device virtio-vga-gl -display gtk,gl=on
 
   cloud:ssh:
-    desc: SSH into the running VM on localhost:{{.SSH_PORT}}
+    desc: SSH into the cloud VM on port {{.SSH_PORT}}
     cmds:
       - ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {{.SSH_PORT}} {{.USER_NAME}}@127.0.0.1
 
   clean:
-    desc: Remove generated ISOs, VM disks and seeds (keeps downloaded sources)
+    desc: Remove standard build outputs; keep downloads
     cmds:
       - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso ubuntu-*-sysinit.iso ubuntu-*-dotfiles.iso *-sysinit-test-vda.iso *-sysinit-test-vda.qcow2 *-sysinit-vm.qcow2 sysinit-*-cloud*.qcow2 sysinit-*-cloud*-seed.iso
