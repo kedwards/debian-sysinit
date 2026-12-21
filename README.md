@@ -7,7 +7,14 @@ Builds and tests unattended installs of Debian and Ubuntu with the same first-bo
 - **cloud images** for fast desktop testing in VMs: the Debian or Ubuntu cloud image plus a NoCloud seed,
   booting into your dotfiles' i3 or Hyprland desktop
 
-`DISTRO=debian|ubuntu` picks the distro for both. Everything is validated locally in QEMU.
+`DISTRO=debian|ubuntu` picks the distro for both. There is no custom live desktop/live-CD build:
+the installer ISOs install to disk, while cloud images provide disposable desktop VMs without
+running an installer. Ubuntu's upstream image is named **live-server**, but it is still an installer,
+not a preconfigured live desktop.
+
+Both workflows need Internet access for packages and dotfiles. The ISO embeds the bootstrap and
+the dotfiles repository **reference**, not a checkout of the desktop or an offline package set.
+Chezmoi owns the desktop configuration; this repository builds the base install and starts chezmoi.
 
 ## What this repository contains
 
@@ -16,15 +23,20 @@ Builds and tests unattended installs of Debian and Ubuntu with the same first-bo
 - `seed/autoinstall.yaml.tmpl` — the Ubuntu autoinstall template, the counterpart of the preseed
 - `seed/user-data` — cloud-init template for the cloud-image flow
 - `seed/sysinit-bootstrap.service`, `seed/resolved-fallback-dns.conf` — first-boot unit and DNS fallback
-- `seed/bootstrap.sh` — headless bootstrap for Debian and Ubuntu (packages, Docker, AWS SSM plugin, mise + uv, chezmoi in /usr/local/bin; with `DOTFILES_REPO` set it also applies the dotfiles and reboots).
+- `seed/bootstrap.sh` — base bootstrap for Debian and Ubuntu (packages, Docker, AWS SSM plugin, mise,
+  chezmoi in `/usr/local/bin`; with `DOTFILES_REPO` set it also applies the dotfiles and reboots).
   The ISOs copy it into the installed system and the cloud image gets it through `user-data`; it runs on
   first boot, and can also be run on its own on a stock install (see below). chezmoi installs the mise
-  tools and the desktop.
-- `seed/bootloaders/`, `seed/plymouth/` — boot menu art and the Plymouth boot splash theme
+  tools (including uv) and the desktop.
+- `reach-plymouth-theme/<theme>/` — Plymouth themes (`reach`, `personal`; `personal` reuses reach's
+  progress-bar images); `reach-splash-assets/<theme>/` — matching GRUB/isolinux menu art
+- `scripts/make-theme-art.sh` — regenerates the derived art (reach logo, personal banner composition,
+  GRUB backgrounds and fonts)
 - `scripts/build.sh` — downloads, verifies, modifies, and rebuilds the Debian installer ISO
 - `scripts/build-ubuntu.sh` — downloads, verifies and remasters the Ubuntu live-server ISO
 - `scripts/test.sh` — boots a generated ISO in QEMU and validates the installed system
   plus first-boot `sysinit` bootstrap behavior (both distros)
+- `scripts/test-config.py` — regression checks for inputs, seed rendering and test-task configuration
 - `scripts/build-image.sh`, `scripts/test-image.sh`, `scripts/lib/cloud-image-test.sh` — cloud image overlay,
   NoCloud seed and its test
 - `scripts/lib/common.sh` — shared SSH key discovery, preseed and cloud-init rendering, GRUB theme and QEMU helpers
@@ -36,148 +48,184 @@ Builds and tests unattended installs of Debian and Ubuntu with the same first-bo
 
 ### Boot menu
 
-The custom ISO has one entry per desktop, partitioning mode and network type. Under UEFI the three
-Ethernet/Hyprland installs are on the top level and everything else (WiFi, i3) is under
-**Advanced options**; the legacy BIOS menu still lists all twelve. The desktop picks the Debian
-release:
+Each ISO is built for one `DESKTOP`: `hyprland`, `i3` or `none` (base system only).
+The default is Hyprland on Debian Testing and Ubuntu 26.10+, and i3 on Ubuntu 26.04.
+Hyprland is rejected on Ubuntu releases older than 26.10.
 
-- **Hyprland** (listed first, default) installs forky; Hyprland and Quickshell only exist there.
-- **i3, Debian stable** installs trixie, for when testing is broken. These entries add the boot argument
-  `sysinit_desktop=i3`; you can also add it by hand to any entry (press `e` in GRUB, `Tab` in isolinux).
+BIOS and UEFI menus each offer four choices for that desktop:
 
-Either way the matching desktop is written to `~/.config/chezmoi/chezmoi.toml`, so `chezmoi init` doesn't
-ask for it. Within each desktop:
+- **ERASES WHOLE DISK (Ethernet)** — unattended LVM installation to `DISK`.
+- **ERASES WHOLE DISK (WiFi)** — the same layout, with network prompts unless credentials are embedded.
+- **choose partitions (Ethernet)** — opens the installer's partitioning screen.
+- **choose partitions (WiFi)** — opens partitioning and, unless credentials are embedded, network setup.
 
-| Partitioning | Ethernet | WiFi |
-|---|---|---|
-| **ERASES WHOLE DISK** — LVM on `DISK`, unattended | default entry, auto-selected after a short timeout | prompts for network |
-| **dual-boot, free space** — regular partitions in the largest free area of `DISK`, other OSes kept, unattended | unattended | prompts for network |
-| **dual-boot, choose partitions** — the installer's partitioning screen | prompts for partitioning only | prompts for network and partitioning |
+Hardware ISOs **wait for an explicit selection**; they do not erase a disk after a countdown.
+Only the disposable media built by `iso:test` and `iso:run` automatically starts installation.
+There is no automatic free-space/dual-boot mode. Use manual partitioning if you need to keep another OS.
 
-For a Windows/Debian dual boot, shrink the Windows partition first (from Windows, Disk Management),
-then use either dual-boot entry. "Biggest free space" is fully automatic; "choose partitions" lets you
-reuse an existing EFI partition or pick the layout yourself. GRUB runs os-prober, so Windows is added to
-the boot menu. The "free space" mode has not been tried against a real Windows disk; check the result
-before relying on it.
+Debian always installs Testing (forky), including when `DESKTOP=i3` or `none`; selecting i3 no longer
+switches to stable. `DESKTOP` and `WORK` are written to `~/.config/chezmoi/chezmoi.toml`, so unattended
+chezmoi initialization uses the intended desktop and work-machine settings.
+
+### Boot and splash theme
+
+`PLYMOUTH_THEME` selects the installer menu art and the installed system's boot splash together:
+
+- `none` (default) — upstream text/plain installer menus, no custom Plymouth theme, no splash during
+  first-boot provisioning and no `splash` added to the kernel command line.
+- `reach` — Reach DevOps artwork on the BIOS (isolinux) and UEFI (GRUB) menus, and the `reach` Plymouth theme.
+- `personal` — the GitHub banner (`reach-splash-assets/personal/source/github-banner.jpg`) on a starfield
+  with a name caption, on the menus and as the `personal` Plymouth theme.
+
+With a theme, only that theme is copied into the installed system (`/usr/share/plymouth/themes/<theme>/`
+and `/usr/share/grub/themes/<theme>/`). First boot installs Plymouth, selects the theme, rebuilds the
+initramfs and adds `quiet loglevel=3 splash plymouth.ignore-serial-consoles` to `GRUB_CMDLINE_LINUX_DEFAULT` (cloud
+images boot with `console=ttyS0`, which otherwise forces Plymouth's text view). It also writes
+`/etc/default/grub.d/99-sysinit-theme.cfg`: the themed GRUB menu, shown for 5 seconds (cloud images
+hide it by default), `gfxterm` kept alongside any serial terminal.
+
+What covers the screen, from power-on:
+
+1. Firmware logo (not controllable from the OS).
+2. Themed GRUB menu, then GRUB's "Loading Linux ..." lines over the same art (`GRUB_BACKGROUND`).
+3. About half a second of black while the kernel takes the framebuffer over (Debian kernels have no
+   deferred fbcon takeover); `quiet loglevel=3` keeps kernel messages off it.
+4. Plymouth from the initramfs, right after udev, until boot finishes.
+5. First boot only: the splash stays up through provisioning. Plymouth's quit units are skipped until
+   `/opt/sysinit/.bootstrapped` exists, and the bootstrap reports progress on the splash, then reboots
+   (with `DOTFILES_REPO`) or quits the splash to show the login prompt (also on failure).
+
+ISO installs run `bootstrap.sh --boot-theme` in the target during the install, so steps 2–5 apply to
+the very first boot. Cloud images boot the stock image first: until the bootstrap has installed
+Plymouth (seconds into the first boot) that boot shows the console; later boots match the ISO.
+
+The GRUB backgrounds (`reach-splash-assets/<theme>/<theme>-grub-1920x1080.jpg`) leave a clear band
+for the menu: reach's is the splash art with its static progress bar blended out, personal's is the
+banner composition. ASCII DejaVu menu fonts are in `reach-splash-assets/fonts/`. Regenerate all
+derived art with `scripts/make-theme-art.sh` (needs ImageMagick and `grub-mkfont`). GRUB only decodes
+baseline JPEGs, not progressive ones. The splash shows no systemd unit names: its status line is static
+during boot and shows the bootstrap's progress messages on first boot. Cloud images get the same theme
+files through `user-data`.
+
+```bash path=null start=null
+task iso:build PLYMOUTH_THEME=personal
+task cloud:run PLYMOUTH_THEME=reach
+```
 
 The default `DISK` is `/dev/nvme0n1`. Override it for other hardware, e.g. `DISK=/dev/sda`. For QEMU/VM
-testing use `DISK=/dev/vda` (virtio); `task iso:test` already builds with it. The dual-boot "choose
-partitions" entries ignore `DISK`.
+testing use `DISK=/dev/vda` (virtio); `iso:test` and `iso:run` already force it. The "choose partitions"
+entries leave disk selection to you.
 
 ### WiFi
 
-By default WiFi credentials are not baked into the image: the installer prompts for the interface, SSID,
+For WiFi menu entries, credentials are not embedded by default: the installer prompts for the interface, SSID,
 and WPA passphrase. Prefer a wired connection (a USB-C dock or phone USB tethering both appear as
-ethernet and work with the Ethernet entries). The installer's `netcfg` only speaks WPA2-PSK; it cannot
+ethernet and work with the Ethernet entries). Debian's installer `netcfg` only speaks WPA2-PSK; it cannot
 negotiate WPA3 or WPA3-transition (PMF) and fails with *"the exchange of keys and association with the
 access point failed"*.
 
-WiFi also requires wireless firmware in the installer. Current Debian 13 netinst images bundle
-`non-free-firmware` (including `firmware-iwlwifi`), so Intel adapters appear automatically.
+Ubuntu uses Subiquity's network screen instead; the Debian `netcfg` limitation does not describe
+Ubuntu's WiFi support. Wireless hardware still needs firmware supported by the chosen upstream ISO.
+Debian 13 netinst images include `non-free-firmware`, including Intel wireless firmware.
 
 **Private hands-off wireless build.** Set `WIFI_SSID` and `WIFI_PSK` at build time and the WiFi entries
-use them instead of prompting, so they run as unattended as the Ethernet ones:
+use them instead of prompting:
 
 ```bash path=null start=null
 WIFI_SSID='my-network' WIFI_PSK='passphrase' task iso:build
 ```
 
 The credentials are stored in plain text inside the ISO,
-so it works only for that network and the ISO must not be shared. Build it, use it, delete it. WPA2-PSK
-networks only. The label of the WiFi entries changes to "WiFi, baked-in network".
+so the ISO is tied to that network and must not be shared. Build it, use it, delete it.
+Debian's WPA2-PSK restriction still applies. The label changes to "WiFi, baked-in network".
 
-### Installer ISO workflow
+### Debian installer ISO
 
 The custom ISO:
 
 - starts from the current Debian 13 `amd64` netinst image
 - injects the rendered preseed files (one per network x partitioning variant) into the installer initrd
-- rewrites BIOS and UEFI boot entries so the installer runs automatically
-- installs Debian testing (forky) with LVM on the target disk, or alongside an existing OS (see the boot menu).
-  The trixie installer is used; only the installed suite is forky, because Hyprland and Quickshell only exist there
+- rewrites BIOS and UEFI boot entries for the four installation choices
+- installs Debian Testing (forky), using either whole-disk LVM or manual partitioning.
+  The installer itself remains the stable trixie installer
 - creates a `devops` user by default
 - installs `openssh-server`, `sudo`, `curl`, `git`, `gnupg`, `systemd-resolved`, and `qemu-guest-agent` (no `cloud-init`)
 - injects your SSH public key and enables SSH access
 - copies `bootstrap.sh`, `sysinit-bootstrap.service` and the DNS fallback from `/cdrom/sysinit/` in its `late_command`
-  and enables the service, so it runs on first boot. No cloud-init on installed hardware: it would rewrite the
-  network config on every boot (`/etc/network/interfaces.d/50-cloud-init`) and keep NetworkManager off the ethernet port
+  and enables the service, so it runs on first boot. Debian ISO installs omit cloud-init;
+  NetworkManager owns networking
 
 ### Ubuntu autoinstall ISO
 
 `DISTRO=ubuntu task iso:build` remasters the newest Ubuntu `UBUNTU_RELEASE` (default `26.04`) live-server
-ISO into the same installer as the Debian one:
+ISO with the same first-boot setup and four installation choices:
 
-- the same boot menu, splash and twelve entries (desktop x partitioning x network). The desktop does not
-  change the release here; Hyprland and i3 both install on Ubuntu, so the i3 entries only change chezmoi's answer
+- uses the selected release and desktop independently, with i3 as the default for Ubuntu 26.04
 - one NoCloud seed per entry in `/sysinit/<net>-<part>/` on the ISO, picked with `ds=nocloud;s=...` on the
   kernel command line, with the autoinstall rendered from `seed/autoinstall.yaml.tmpl`
-- whole disk: LVM using all of `DISK`; free space: Subiquity's `use_gap` mode in the largest gap on `DISK`;
-  choose partitions: the storage screen. Wi-Fi without baked-in credentials shows the network screen
-- the same packages, user, SSH key, passwordless sudo, desktop answer and first-boot bootstrap as Debian,
-  through `late-commands`. NetworkManager manages every interface, and os-prober is on for dual-boot
+- whole disk: LVM using all of `DISK`; choose partitions: the storage screen.
+  WiFi without embedded credentials shows the network screen
+- explicitly selects the Ubuntu archive instead of accepting an offline fallback.
+  Wired DHCP routes are preserved during installer network reconfiguration; this installer-only
+  setting is removed before NetworkManager takes over the installed system
+- the user, SSH access, passwordless sudo, desktop/work answers and first-boot bootstrap match Debian
 - cloud-init stays installed (Ubuntu's installer uses it) but with its network handling turned off
 
 `DISTRO=ubuntu` works with `iso:test`, `iso:run` and `iso:boot` too.
 
 ### Cloud image workflow (desktop testing in VMs)
 
-`task cloud:run` boots a fresh VM from the distro's cloud image in about a minute, no installer:
+`task cloud:run` creates and boots a fresh VM from the distro's cloud image, without an installer.
+Setup time depends on downloads, upgrades and desktop provisioning:
 
 - downloads the Debian 13 generic or Ubuntu `UBUNTU_RELEASE` server cloud image once and checks its
   published checksum (downloading it again when the image was updated upstream)
-- renders `seed/user-data` with your user, SSH key, `DOTFILES_REPO` and `DESKTOP` (chezmoi's answer)
+- renders `seed/user-data` with your user, SSH key, `DOTFILES_REPO`, `DESKTOP` and `WORK`
   and builds a NoCloud seed ISO with `cloud-localds`
-- creates a 40G QCOW2 overlay on the base image, so every run starts clean
-- on Debian with `DESKTOP=hyprland`, upgrades the trixie image to forky first (Hyprland only exists there)
+- creates a 40G QCOW2 overlay; `cloud:build` and `cloud:run` replace that overlay,
+  while `cloud:boot` preserves and reuses it
+- on Debian, upgrades the trixie cloud image to forky regardless of desktop choice
 - runs the same first-boot bootstrap, which applies the dotfiles and reboots into the desktop
 
 ```bash path=null start=null
-DISTRO=ubuntu DESKTOP=i3 task cloud:run   # fresh VM: build, then boot with an OpenGL display
-DISTRO=ubuntu task cloud:boot             # boot that VM again as it was left
-task cloud:ssh                            # SSH in (localhost:$SSH_PORT)
-DISTRO=ubuntu task cloud:test             # automated headless bootstrap test, no dotfiles
+task cloud:run DISTRO=ubuntu WORK=true   # new VM with dotfiles; Ubuntu 26.04 defaults to i3
+task cloud:boot DISTRO=ubuntu            # reuse that VM
+task cloud:ssh                           # connect on localhost:$SSH_PORT
+task cloud:test DISTRO=ubuntu            # graphical base-system test; no dotfiles or desktop
 ```
 
 ### Bootstrap a stock Debian or Ubuntu install (no custom ISO)
 
-Run as your regular user (needs sudo):
+From this checkout, run as your regular user with sudo on a stock Debian or Ubuntu installation:
 
 ```bash path=null start=null
-curl -fsSL https://raw.githubusercontent.com/kedwards/debian-sysinit/main/seed/bootstrap.sh | bash
+bash seed/bootstrap.sh
+chezmoi init --apply kedwards/dotfiles
 ```
 
-It is idempotent and writes `/opt/sysinit/.bootstrapped` when done. Then apply your dotfiles with
-`chezmoi init --apply <repo>` to get the mise tools. Log out and back in for the `docker` group.
+The bootstrap installs the base tools and writes `/opt/sysinit/.bootstrapped` when done.
+Chezmoi then asks for your work/desktop choices and installs the mise tools and desktop.
+Log out and back in for the `docker` group. This bootstrap is not an Arch installer.
 
 ## Prerequisites
 
-Common tools:
+For the Task workflows:
 
-- `bash`
-- `curl`
-- `ssh`
-- `qemu-system-x86_64`
-- `qemu-img`
-- `sha256sum`, `sha512sum`
-- `openssl`
+- `task`, Bash and Python 3
+- Docker Engine with the buildx and Compose plugins, accessible to your user without sudo
+- host `qemu-system-x86_64`, `qemu-img` and OpenSSH client tools for VM testing
+- a graphical desktop and QEMU's GTK backend for visible VMs; the test tasks also support headless mode
+- OVMF firmware for UEFI ISO VMs, plus KVM access for practical VM performance.
+  The cloud boot tasks explicitly require KVM
+- an SSH public key for builds and its matching private key or agent for automated tests;
+  `op` is also required when using `SSH_KEY_OP_ITEM`
 
-ISO workflow:
+Build tools such as `xorriso`, `cpio`, `cloud-localds`, curl, checksum tools and OpenSSL are installed
+in the builder container. Running build scripts directly requires those tools on the host too.
 
-- `python3`
-- `xorriso`
-- `cpio`
-- `gzip`
-- `dd`
-
-Cloud image workflow:
-
-- `cloud-localds`
-
-Optional:
-
-- `task` if you want to use `Taskfile.yml`
-- a local SSH public/private key pair in `~/.ssh/`, or a 1Password SSH agent
-- KVM access for faster QEMU runs
+On Debian/Ubuntu, `scripts/install-requirements.sh` installs host dependencies and Docker using sudo;
+install `task` separately. `bash scripts/check-requirements.sh` checks the tool setup.
+After being added to the `docker` group, log out and back in, or use `newgrp docker` for the current shell.
 
 ## SSH key handling
 
@@ -197,46 +245,83 @@ If no usable SSH key is found, the build or test command exits with an error.
 
 ```bash path=null start=null
 task iso:build
+task iso:build DISTRO=ubuntu UBUNTU_RELEASE=26.04 WORK=true
 ```
 
-The ISO comes with your dotfiles baked in: the first-boot service runs
-`chezmoi init --apply --promptDefaults $DOTFILES_REPO` (default `kedwards/dotfiles`) after the base bootstrap,
-so the desktop picked in the boot menu is installed and configured without you doing anything. Set
-`DOTFILES_REPO` to use another repo:
+The first-boot service runs the base bootstrap, then fetches and applies `DOTFILES_REPO`
+(default `kedwards/dotfiles`) using chezmoi with the preseeded `DESKTOP` and `WORK` answers.
+The repository is fetched at provisioning time: local uncommitted dotfiles are not included,
+and changing the remote dotfiles alone does not require rebuilding the installer.
+
+Set `USER_NAME`, `USER_PASSWORD` and `DISK` appropriately before building hardware media.
+To use another repository:
 
 ```bash path=null start=null
-USER_NAME=kedwards USER_PASSWORD='...' DOTFILES_REPO=you/dotfiles task iso:build
+task iso:build USER_NAME=kedwards DOTFILES_REPO=you/dotfiles
 ```
 
-The first boot runs in the background after boot (the login screen says so until it finishes), then reboots
-into the desktop. Don't force a reboot while it runs; if one happens anyway, the next boot repairs dpkg and resumes.
-`DOTFILES_REPO` also works on a standalone `bootstrap.sh` run.
+Setup runs in the background on first boot, then reboots into the configured system.
+Do not interrupt package installation. The bootstrap attempts to repair an interrupted dpkg run on retry;
+inspect failures on the installed machine with `sudo journalctl -fu sysinit-bootstrap`.
+The completion marker at `/opt/sysinit/.bootstrapped` prevents the service from rerunning after success.
+`DOTFILES_REPO` also works on a standalone bootstrap run, but the stock-install path above leaves
+chezmoi interactive so you can choose desktop/work settings.
 
-The script alone only bakes dotfiles when `DOTFILES_REPO` is set:
+The build script alone omits dotfiles application unless `DOTFILES_REPO` is set:
 
 ```bash path=null start=null
 DOTFILES_REPO=you/dotfiles bash scripts/build.sh
 ```
 
-### Test the installer ISO workflow
+### Check configuration without a VM
+
+```bash path=null start=null
+task config:test
+```
+
+### Test the installer and first boot
 
 ```bash path=null start=null
 task iso:test
+task iso:test DISTRO=ubuntu UBUNTU_RELEASE=26.04 WORK=true KEEP_TEST_DISK=1
 ```
 
-or:
+Both build disposable media targeting the VM's `/dev/vda`; they do not attach your hardware disks.
+Builds run in Docker, but the test VM runs on the host and opens a GTK window by default.
+ISO tests default to UEFI; use `FIRMWARE=bios` for the legacy path.
+
+The base test installs the OS, boots its disk, waits for SSH and the bootstrap, and checks networking,
+tools, SSH/sudo access, theme setup and service health. It does **not** apply dotfiles.
+Debian should have no cloud-init; Ubuntu keeps it with network handling disabled.
+
+To also fetch/apply the dotfiles and check the provisioning reboot and display manager:
 
 ```bash path=null start=null
-TEST_ISO=./debian-13.4.0-sysinit.iso bash scripts/test.sh
+task iso:test DISTRO=ubuntu WORK=true FULL_PROVISION=1 KEEP_TEST_DISK=1
 ```
 
-The ISO test flow now:
+`FULL_PROVISION` applies only to `iso:test`; `cloud:test` always tests the base bootstrap without a desktop.
+Display-manager readiness is not a substitute for visually checking a usable desktop.
+For manual inspection:
 
-1. installs Debian from the custom ISO
-2. boots the installed disk
-3. waits for SSH
-4. waits for `sysinit-bootstrap.service` to finish on first boot
-5. asserts cloud-init is not installed, bootstrap completion, Docker, `systemd-resolved`, `mise`, `chezmoi`, sudo, and service health
+```bash path=null start=null
+task iso:run DISTRO=ubuntu WORK=true
+task iso:boot DISTRO=ubuntu
+```
+
+`iso:run` replaces its previous VM disk and applies dotfiles; `iso:boot` reuses it.
+Similarly, `cloud:run` replaces its overlay, while `cloud:boot` reuses it.
+
+The installer timeout is a maximum, not a fixed delay: 900 seconds for Ubuntu and 600 for Debian.
+Bootstrap/provisioning has a separate timeout. Override the install limit or hide the test window when needed:
+
+```bash path=null start=null
+task iso:test DISTRO=ubuntu INSTALL_TIMEOUT=1200 QEMU_DISPLAY=none
+```
+
+Failed automated ISO tests retain logs under `build/test-logs/`, including guest installer diagnostics
+when available. `KEEP_TEST_DISK=1` preserves the ISO test disk and its UEFI variables for diagnosis;
+the temporary test ISO is removed after the task.
 
 ## Common configuration
 
@@ -245,15 +330,23 @@ Set them in the shell (`VAR=value task ...`); `task <name> VAR=value` only works
 the variables declared at the top of `Taskfile.yml`.
 
 - `DISTRO` — `debian` (default) or `ubuntu`, for the `iso:*` and `cloud:*` tasks
-- `DESKTOP` — chezmoi's desktop answer for the cloud image: `hyprland` (default), `i3` or `none`
+- `DESKTOP` — desktop answer for both ISO and cloud builds: `hyprland`, `i3` or `none`;
+  defaults to i3 on Ubuntu 26.04 and Hyprland on Debian Testing and Ubuntu 26.10+
+- `WORK` — chezmoi's work-machine answer, `true` or `false` (default `false`)
+- `PLYMOUTH_THEME` — boot menu art and boot splash: `none` (default), `reach` or `personal`
 - `UBUNTU_RELEASE` — Ubuntu release for the ISO and cloud image, default `26.04`
 - `USER_NAME` — install/bootstrap user name, default `devops`
-- `USER_PASSWORD` — install user password for the ISO path, default `devops`
+- `USER_PASSWORD` — user password for ISO and cloud installs, default `devops`
 - `SSH_PUBKEY` — explicit public key content to inject
 - `SSH_PORT` — forwarded host SSH port, default `2222`
-- `QEMU_DISPLAY` — `gtk` or `none`
+- `QEMU_DISPLAY` — test VM display, `gtk` (default) or `none`.
+  `iso:run`/`iso:boot` always use GTK; `cloud:run`/`cloud:boot` use GTK with OpenGL
+- `FIRMWARE` — ISO VM firmware, `uefi` (default) or `bios`; not used by the cloud workflow
+- `FULL_PROVISION` — `1` makes `iso:test` apply dotfiles and check readiness after reboot; default `0`
+- `DOTFILES_REPO` — repository to fetch on first boot; public build/run tasks default to `kedwards/dotfiles`
+- `INSTALL_TIMEOUT` — ISO installer limit in seconds: 900 for Ubuntu, 600 for Debian
 - `KEEP_TEST_DISK` — set to `1` to preserve the ISO test disk as `<distro>-sysinit-test-vda.qcow2`
-- `DISK` — target install disk for the whole-disk and free-space entries, default `/dev/nvme0n1`; use `/dev/vda` in VMs
+- `DISK` — whole-disk installer target, default `/dev/nvme0n1`; `iso:test`/`iso:run` force `/dev/vda`
 - `WIFI_SSID`, `WIFI_PSK` — bake a WiFi network into the ISO for a private hands-off wireless build
 - `OUTPUT_ISO` — output path for `scripts/build.sh` and `scripts/build-ubuntu.sh`
 - `OUTPUT_IMAGE`, `OUTPUT_SEED` — cloud overlay and seed ISO paths for `scripts/build-image.sh`
@@ -264,7 +357,7 @@ the variables declared at the top of `Taskfile.yml`.
 Examples:
 
 ```bash path=null start=null
-USER_NAME=alice USER_PASSWORD=changeme task iso:build
+task iso:build USER_NAME=alice DESKTOP=i3
 ```
 
 ```bash path=null start=null
@@ -275,31 +368,40 @@ SSH_PORT=2223 QEMU_DISPLAY=none KEEP_TEST_DISK=1 task iso:test
 
 Typical generated files in the repository root:
 
-- upstream ISOs, for example `debian-13.4.0-amd64-netinst.iso`, `ubuntu-26.04.1-live-server-amd64.iso`
-- custom installer ISOs, for example `debian-13.4.0-dotfiles.iso`, `ubuntu-26.04.1-dotfiles.iso`
+- upstream ISOs, for example `debian-13.8.0-amd64-netinst.iso`, `ubuntu-26.04.1-live-server-amd64.iso`
+- custom installer ISOs, for example `debian-13.8.0-dotfiles.iso`, `ubuntu-26.04.1-dotfiles.iso`
   (`-sysinit.iso` without `DOTFILES_REPO`)
 - installer test disk, `<distro>-sysinit-test-vda.qcow2` (kept when `KEEP_TEST_DISK=1`)
 - manual VM disk, `<distro>-sysinit-vm.qcow2`: `task iso:run` installs to it (replacing the last one) and
   `task iso:boot` boots it again later
+- ISO VM firmware state, `<disk>.qcow2.uefi/vars.fd`, retained alongside kept disks
 - upstream cloud images `debian-13-generic-amd64.qcow2`, `ubuntu-26.04-server-cloudimg-amd64.img`
 - cloud VM `sysinit-<distro>-cloud.qcow2` and its seed `sysinit-<distro>-cloud-seed.iso` (`cloud:run`, `cloud:boot`)
 
-`task clean` removes everything except the downloaded upstream ISOs and images.
+`task clean` removes the standard generated ISO, disk and seed filenames listed in `Taskfile.yml`.
+It keeps downloaded upstream images, `build/` (including test logs), UEFI state directories, and
+outputs saved under custom names or paths. It does not clean the whole workspace.
 
 These artifacts are ignored by git.
 
 ## Notable implementation details
 
-- The ISO workflow injects the preseed file into `install.amd/initrd.gz`, so it is available early in the installer boot process.
+- The Debian ISO workflow injects preseed variants into `install.amd/initrd.gz`, making them available early in boot.
 - Both `isolinux` and `grub` configs are rewritten, so the ISO works for BIOS and UEFI boots.
-- The ISO workflow refreshes `md5sum.txt` before packing the final image.
+- Debian refreshes `md5sum.txt` before repacking; Ubuntu updates the checksum for the changed GRUB configuration.
 - The Ubuntu ISO is repacked with `xorriso ... -boot_image any replay`, which keeps the original BIOS and
   UEFI boot setup; Ubuntu boots GRUB for both, so only `grub.cfg` is rewritten.
 - GRUB menus use a JPEG splash: Debian's signed UEFI GRUB has a JPEG decoder built in but no PNG one.
+- With `PLYMOUTH_THEME=none` no theme directory or GRUB `set theme=` is written; the menus fall back to
+  the bootloaders' defaults.
 - All three paths install the same `seed/` files (`bootstrap.sh`, the bootstrap unit, the DNS fallback): the ISOs in
   their late commands, the cloud image through `user-data`. Change them in `seed/` and every path stays aligned.
 
 ## Notes
 
-- The defaults are convenient for local testing, not hardened production installs.
-- Passwordless sudo and the default `devops` credentials should be overridden for any real use.
+- Defaults are for personal testing, not hardened production installs: `devops`/`devops`,
+  SSH access and passwordless sudo.
+- Change credentials before installing on real hardware. Changing `USER_PASSWORD` does not disable
+  passwordless sudo; that policy is set in the installer/cloud templates.
+- Treat customized installation media as private: Debian preseed passwords and embedded WiFi
+  credentials are readable from the ISO.

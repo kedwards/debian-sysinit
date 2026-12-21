@@ -15,6 +15,7 @@ User=@@USERNAME@@
 Group=@@USERNAME@@
 Environment=HOME=/home/@@USERNAME@@
 Environment=DOTFILES_REPO=@@DOTFILES_REPO@@
+Environment=PLYMOUTH_THEME=@@PLYMOUTH_THEME@@
 WorkingDirectory=/home/@@USERNAME@@
 ExecStart=/usr/local/lib/sysinit/bootstrap.sh
 Restart=on-failure

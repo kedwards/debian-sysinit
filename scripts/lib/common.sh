@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ---------------------------------------------------------------------------
 # Host-side helpers, used by scripts/container-run.sh on the host before it
 # starts the workspace container. Everything else here runs in the container.
@@ -57,6 +58,43 @@ stop_op_ssh_agent() {
 # ---------------------------------------------------------------------------
 # Container-side helpers
 # ---------------------------------------------------------------------------
+
+configure_install_inputs() {
+  DISTRO="${DISTRO:-debian}"
+  UBUNTU_RELEASE="${UBUNTU_RELEASE:-26.04}"
+  WORK="${WORK:-false}"
+  PLYMOUTH_THEME="${PLYMOUTH_THEME:-none}"
+  AUTO_INSTALL="${AUTO_INSTALL:-0}"
+  case "$DISTRO" in
+    debian|ubuntu) ;;
+    *) echo "ERROR: DISTRO must be debian or ubuntu" >&2; return 1 ;;
+  esac
+  [[ "$UBUNTU_RELEASE" =~ ^[0-9]{2}\.(04|10)$ ]] ||
+    { echo "ERROR: UBUNTU_RELEASE must look like 26.04 or 26.10" >&2; return 1; }
+  case "$WORK" in
+    true|false) ;;
+    *) echo "ERROR: WORK must be true or false" >&2; return 1 ;;
+  esac
+  case "$PLYMOUTH_THEME" in
+    reach|personal|none) ;;
+    *) echo "ERROR: PLYMOUTH_THEME must be reach, personal or none" >&2; return 1 ;;
+  esac
+  case "$AUTO_INSTALL" in
+    0|1) ;;
+    *) echo "ERROR: AUTO_INSTALL must be 0 or 1" >&2; return 1 ;;
+  esac
+  if [[ "$DISTRO" == ubuntu ]] && (( 10#${UBUNTU_RELEASE/./} < 2610 )); then
+    DESKTOP="${DESKTOP:-i3}"
+    [[ "$DESKTOP" != hyprland ]] ||
+      { echo "ERROR: Hyprland requires Ubuntu 26.10 or newer; use DESKTOP=i3" >&2; return 1; }
+  else
+    DESKTOP="${DESKTOP:-hyprland}"
+  fi
+  case "$DESKTOP" in
+    hyprland|i3|none) ;;
+    *) echo "ERROR: DESKTOP must be hyprland, i3 or none" >&2; return 1 ;;
+  esac
+}
 
 resolve_ssh_pubkey() {
   local ssh_pubkey="${SSH_PUBKEY:-}"
@@ -120,7 +158,28 @@ setup_ssh_test_auth() {
 
 set_kvm_args() {
   KVM_ARGS=()
-  [[ -w /dev/kvm ]] && KVM_ARGS=(-enable-kvm)
+  if [[ -w /dev/kvm ]]; then KVM_ARGS=(-enable-kvm); fi
+}
+
+set_firmware_args() {
+  local state_dir="$1"
+  FIRMWARE_ARGS=()
+  case "${FIRMWARE:-uefi}" in
+    bios) return 0 ;;
+    uefi) ;;
+    *) echo "ERROR: FIRMWARE must be uefi or bios" >&2; return 1 ;;
+  esac
+  local code="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
+  local vars="${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
+  [[ -r "$code" && -r "$vars" ]] ||
+    { echo "ERROR: install ovmf or set readable OVMF_CODE and OVMF_VARS paths" >&2; return 1; }
+  mkdir -p "$state_dir"
+  [[ -f "$state_dir/vars.fd" ]] || cp "$vars" "$state_dir/vars.fd"
+  # shellcheck disable=SC2034 # Consumed by the QEMU launchers sourcing this file.
+  FIRMWARE_ARGS=(
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+    -drive "if=pflash,format=raw,unit=1,file=$state_dir/vars.fd"
+  )
 }
 
 render_cloud_init_user_data() {
@@ -131,7 +190,7 @@ render_cloud_init_user_data() {
   local ssh_pubkey="$5"
   local dotfiles_repo="${6:-}"
   local desktop="${7:-none}"
-  # Debian suite to dist-upgrade the trixie cloud image to before bootstrap (forky for Hyprland), or empty.
+  # Debian suite to dist-upgrade the stable cloud image to before bootstrap, or empty.
   local upgrade_suite="${8:-}"
 
   local hashed_password
@@ -139,10 +198,34 @@ render_cloud_init_user_data() {
 
   local seed_dir
   seed_dir="$(dirname "$template_path")"
+  local theme_work
+  theme_work="$(mktemp -d "$(dirname "$output_path")/theme.XXXXXX")"
+  stage_theme_files "$seed_dir" "$theme_work/share" || { rm -rf "$theme_work"; return 1; }
+  python3 - "$theme_work/share" > "$theme_work/files" <<'PY'
+import base64
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+for path in sorted(root.rglob("*")):
+    if path.is_file():
+        entry = {
+            "path": "/usr/share/" + path.relative_to(root).as_posix(),
+            "permissions": "0644",
+            "encoding": "b64",
+            "content": base64.b64encode(path.read_bytes()).decode("ascii"),
+        }
+        print("  - " + json.dumps(entry))
+PY
 
   # Inline seed/<file> at each @@SEED:<file>@@ line, re-indenting it for the YAML
   # block scalar. A missing file is an error, not an empty block.
-  awk -v dir="$seed_dir" '
+  awk -v dir="$seed_dir" -v theme_files="$theme_work/files" '
+    /^ *@@PLYMOUTH_FILES@@$/ {
+      while ((getline line < theme_files) > 0) print line
+      close(theme_files); next
+    }
     match($0, /^ *@@SEED:[^@]+@@$/) {
       indent = $0; sub(/@@SEED:.*$/, "", indent)
       file = $0; sub(/^ *@@SEED:/, "", file); sub(/@@$/, "", file)
@@ -159,8 +242,11 @@ render_cloud_init_user_data() {
         -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
         -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
         -e "s|@@DESKTOP@@|$desktop|g" \
+        -e "s|@@WORK@@|${WORK:-false}|g" \
+        -e "s|@@PLYMOUTH_THEME@@|${PLYMOUTH_THEME:-none}|g" \
         -e "s|@@UPGRADE_SUITE@@|$upgrade_suite|g" \
         > "$output_path"
+  rm -rf "$theme_work"
 }
 
 write_cloud_init_meta_data() {
@@ -173,35 +259,70 @@ local-hostname: $hostname
 EOF
 }
 
-# GRUB menu theme over the sysinit splash, shared by the Debian and Ubuntu ISOs.
+# GRUB menu theme over the PLYMOUTH_THEME artwork, shared by the Debian and Ubuntu
+# ISO menus and the installed system's boot menu. Writes nothing for none.
 # JPEG: signed UEFI GRUB builds (Debian's at least) have jpeg built in but no png.
+# The <theme>-grub art has the splash's static progress bar blended out
+# (scripts/make-theme-art.sh); the menu sits in that band. Crop rather than stretch
+# the 16:9 art on other aspect ratios.
+# Usage: write_grub_theme <seed dir> <theme dir> [timeout text with %d]
 write_grub_theme() {
   local seed_dir="$1" theme_dir="$2"
+  local timeout_text="${3:-Installing the highlighted entry in %d seconds}"
+  [[ "${PLYMOUTH_THEME:-none}" != none ]] || return 0
+  local menu_top
+  case "$PLYMOUTH_THEME" in
+    reach) menu_top=62% ;;
+    personal) menu_top=71% ;;
+  esac
+  local assets
+  assets="$(dirname "$seed_dir")/reach-splash-assets"
   mkdir -p "$theme_dir"
-  cp "$seed_dir/bootloaders/splash-1920x1080.jpg" "$theme_dir/splash.jpg"
-  cat > "$theme_dir/theme.txt" <<'EOF'
+  cp "$assets/$PLYMOUTH_THEME/$PLYMOUTH_THEME-grub-1920x1080.jpg" "$theme_dir/splash.jpg"
+  # Fonts must be loaded before the theme: update-grub's 00_header loads every
+  # <theme dir>/*.pf2; the ISO menus load them in grub_cfg_header. Without them
+  # GRUB falls back to its default font.
+  cp "$assets"/fonts/dejavu-sans-*.pf2 "$theme_dir/"
+  sed -e "s|@@TIMEOUT_TEXT@@|$timeout_text|" -e "s|@@MENU_TOP@@|$menu_top|" > "$theme_dir/theme.txt" <<'EOF'
 desktop-image: "splash.jpg"
+desktop-image-scale-method: "crop"
+desktop-color: "#05061a"
 title-text: ""
 + boot_menu {
-  left = 6%
-  top = 66%
-  width = 88%
-  height = 26%
+  left = 20%
+  top = @@MENU_TOP@@
+  width = 60%
+  height = 15%
+  item_font = "DejaVu Sans Regular 22"
+  selected_item_font = "DejaVu Sans Regular 22"
   item_color = "#c9d0e4"
   selected_item_color = "#ff5c8a"
-  item_height = 18
-  item_spacing = 2
+  item_height = 28
+  item_spacing = 4
 }
 + label {
   id = "__timeout__"
   left = 6%
-  top = 94%
+  top = 4%
   width = 88%
   align = "center"
+  font = "DejaVu Sans Regular 18"
   color = "#c9d0e4"
-  text = "Installing the highlighted entry in %d seconds"
+  text = "@@TIMEOUT_TEXT@@"
 }
 EOF
+}
+
+# Stage the selected theme's installed-system files under <share_dir>, mirroring
+# /usr/share: plymouth/themes/<theme>/ and grub/themes/<theme>/. bootstrap.sh
+# selects them on first boot. Only <share_dir> itself is created for none.
+stage_theme_files() {
+  local seed_dir="$1" share_dir="$2"
+  mkdir -p "$share_dir"
+  [[ "${PLYMOUTH_THEME:-none}" != none ]] || return 0
+  stage_plymouth_assets "$seed_dir" "$share_dir/plymouth/themes" || return 1
+  write_grub_theme "$seed_dir" "$share_dir/grub/themes/$PLYMOUTH_THEME" \
+    "Booting the highlighted entry in %d seconds"
 }
 
 # GRUB config header: graphical theme when a font loads, then default/timeout.
@@ -209,10 +330,11 @@ EOF
 grub_cfg_header() {
   # Ubuntu ships the "unicode" font, Debian $prefix/font.pf2. Without either GRUB keeps its text menu.
   # Missing modules just fail their insmod (signed GRUB builds embed what they have).
-  printf '%s\n' \
+  if [[ "${PLYMOUTH_THEME:-none}" != none ]]; then
+    printf '%s\n' \
     'if loadfont unicode; then set sysinit_gfx=y; elif loadfont $prefix/font.pf2; then set sysinit_gfx=y; fi' \
     'if [ x$sysinit_gfx = xy ]; then' \
-    '  set gfxmode=auto' \
+    '  set gfxmode=1920x1080,1280x720,auto' \
     '  insmod efi_gop' \
     '  insmod efi_uga' \
     '  insmod video_bochs' \
@@ -221,10 +343,38 @@ grub_cfg_header() {
     '  insmod gfxterm' \
     '  insmod jpeg' \
     '  terminal_output gfxterm' \
+    "  loadfont ${1%/*}/dejavu-sans-18.pf2" \
+    "  loadfont ${1%/*}/dejavu-sans-22.pf2" \
     "  set theme=$1" \
-    'fi' \
-    'set default=0' \
-    'set timeout=5'
+    'fi'
+  fi
+  printf '%s\n' 'set default=0'
+  if [[ "${AUTO_INSTALL:-0}" == 1 ]]; then
+    printf '%s\n' 'set timeout=5'
+  else
+    printf '%s\n' 'set timeout=-1'
+  fi
+}
+
+# Stage the selected Plymouth theme as <output_dir>/<theme>/ (installed under
+# /usr/share/plymouth/themes/). Nothing is staged for PLYMOUTH_THEME=none.
+# The personal theme shares reach's progress-bar images.
+stage_plymouth_assets() {
+  local seed_dir="$1" output_dir="$2"
+  local themes_dir
+  themes_dir="$(dirname "$seed_dir")/reach-plymouth-theme"
+  mkdir -p "$output_dir"
+  case "${PLYMOUTH_THEME:-none}" in
+    none) return 0 ;;
+    reach)
+      cp -R "$themes_dir/reach" "$output_dir/" || return 1
+      ;;
+    personal)
+      cp -R "$themes_dir/personal" "$output_dir/" || return 1
+      cp "$themes_dir"/reach/bar-{track,fill,glow}.png "$output_dir/personal/" || return 1
+      ;;
+    *) echo "ERROR: PLYMOUTH_THEME must be reach, personal or none" >&2; return 1 ;;
+  esac
 }
 
 # Render the first-boot files the ISO install copies into the target in its
@@ -237,11 +387,10 @@ render_iso_seed_files() {
 
   mkdir -p "$output_dir"
   cp "$seed_dir/bootstrap.sh" "$seed_dir/resolved-fallback-dns.conf" "$output_dir/"
-  sed -e "s|@@USERNAME@@|$username|g" -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
-  # Boot splash theme; bootstrap.sh installs it and the default wallpaper when present.
-  mkdir -p "$output_dir/plymouth"
-  cp "$seed_dir"/plymouth/sysinit/* "$output_dir/plymouth/"
-  cp "$seed_dir/bootloaders/splash-1920x1080.png" "$output_dir/plymouth/splash.png"
+  sed -e "s|@@USERNAME@@|$username|g" -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
+    -e "s|@@PLYMOUTH_THEME@@|${PLYMOUTH_THEME:-none}|g" \
+    "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
+  stage_theme_files "$seed_dir" "$output_dir/share"
 }
 
 resolve_debian_netinst_iso() {
@@ -284,6 +433,9 @@ _render_preseed_variant() {
       -e "s|@@SSH_PUB_KEY@@|$ssh_pub_key|g" \
       -e "s|@@USER_NAME@@|$user_name|g" \
       -e "s|@@USER_PASSWORD@@|$user_password|g" \
+      -e "s|@@DESKTOP@@|${DESKTOP:-hyprland}|g" \
+      -e "s|@@WORK@@|${WORK:-false}|g" \
+      -e "s|@@PLYMOUTH_THEME@@|${PLYMOUTH_THEME:-none}|g" \
       "$template" \
     | awk -v net="$net_snippet" -v part="$part_snippet" '
         /@@NETWORK_CONFIG@@/ { while ((getline ln < net) > 0) print ln; close(net); next }
@@ -304,8 +456,6 @@ _render_preseed_variant() {
 #
 # Partitioning:
 #   disk    LVM on the whole disk, erasing it (unattended)
-#   free    regular partitions in the biggest free space, existing OSes kept
-#           (unattended; shrink Windows first)
 #   manual  the installer's partitioning screen (interactive)
 #
 # Without baked-in credentials WiFi stays interactive: d-i's netcfg only speaks
@@ -364,23 +514,6 @@ render_preseed_variants() {
     printf 'd-i grub-installer/bootdev string %s\n' "$disk"
   } > "$part_disk"
 
-  # Dual-boot: keep other OSes, so GRUB must run os-prober and not assume
-  # Debian is alone on the disk.
-  local part_free="$work_dir/part-free.cfg"
-  {
-    printf 'd-i partman-auto/disk string %s\n' "$disk"
-    printf 'd-i partman-auto/method string regular\n'
-    printf 'd-i partman-auto/init_automatically_partition select biggest_free\n'
-    printf 'd-i partman-auto/choose_recipe select atomic\n'
-    printf 'd-i partman-partitioning/confirm_write_new_label boolean true\n'
-    printf 'd-i partman/confirm boolean true\n'
-    printf 'd-i partman/confirm_nooverwrite boolean true\n'
-    printf 'd-i partman/choose_partition select finish\n'
-    printf 'd-i grub-installer/only_debian boolean false\n'
-    printf 'd-i grub-installer/with_other_os boolean true\n'
-    printf 'd-i grub-installer/bootdev string %s\n' "$disk"
-  } > "$part_free"
-
   local part_manual="$work_dir/part-manual.cfg"
   {
     printf 'd-i grub-installer/only_debian boolean false\n'
@@ -389,7 +522,7 @@ render_preseed_variants() {
 
   local net part
   for net in wired wifi; do
-    for part in disk free manual; do
+    for part in disk manual; do
       _render_preseed_variant "$template" "$work_dir/net-$net.cfg" "$work_dir/part-$part.cfg" \
         "$work_dir/preseed-$net-$part.cfg" "$disk" "$user_name" "$user_password" "$ssh_pub_key"
     done

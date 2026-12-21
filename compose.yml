@@ -12,11 +12,19 @@ services:
     user: ${HOST_UID:-1000}:${HOST_GID:-1000}
     working_dir: /workspace
     environment:
+      AUTO_INSTALL: ${AUTO_INSTALL:-0}
       BOOTSTRAP_TIMEOUT: ${BOOTSTRAP_TIMEOUT:-}
       BOOT_TIMEOUT: ${BOOT_TIMEOUT:-}
       CLOUDINIT_TIMEOUT: ${CLOUDINIT_TIMEOUT:-}
       DESKTOP: ${DESKTOP:-}
       DISTRO: ${DISTRO:-}
+      UBUNTU_RELEASE: ${UBUNTU_RELEASE:-26.04}
+      WORK: ${WORK:-false}
+      PLYMOUTH_THEME: ${PLYMOUTH_THEME:-none}
+      FIRMWARE: ${FIRMWARE:-uefi}
+      FULL_PROVISION: ${FULL_PROVISION:-0}
+      OVMF_CODE: ${OVMF_CODE:-}
+      OVMF_VARS: ${OVMF_VARS:-}
       HOME: /tmp/sysinit-home
       DISK: ${DISK:-/dev/nvme0n1}
       DOTFILES_REPO: ${DOTFILES_REPO:-}

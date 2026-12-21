@@ -2,7 +2,8 @@
 # Host-side entry point for every containerised task: run a command in the
 # sysinit-iso workspace container with the host mounts and SSH key it needs.
 #
-# Usage: container-run.sh [--pubkey] [--agent] [command...]
+# Usage: container-run.sh [--host] [--pubkey] [--agent] [command...]
+#   --host    run on the host (test VMs use the desktop display directly)
 #   --pubkey  export SSH_PUBKEY from 1Password item $SSH_KEY_OP_ITEM
 #   --agent   load $SSH_KEY_OP_ITEM's private key into a throwaway ssh-agent
 #             that is forwarded into the container and killed on exit
@@ -14,8 +15,10 @@ source "$SCRIPT_DIR/lib/common.sh"
 
 want_pubkey=0
 want_agent=0
+run_host=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --host) run_host=1 ;;
     --pubkey) want_pubkey=1 ;;
     --agent) want_agent=1 ;;
     *) break ;;
@@ -31,7 +34,10 @@ if (( want_agent )); then
   trap 'exit 130' INT TERM HUP
   start_op_ssh_agent
 fi
-export_container_mounts
-
 cd "$(dirname "$SCRIPT_DIR")"
-docker compose run --rm sysinit-iso "$@"
+if (( run_host )); then
+  "$@"
+else
+  export_container_mounts
+  docker compose run --rm sysinit-iso "$@"
+fi

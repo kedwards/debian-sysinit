@@ -4,5 +4,6 @@ vmlinuz
 initrd.gz
 *.iso
 *.qcow2
+*.qcow2.uefi/
 build/
 *.img

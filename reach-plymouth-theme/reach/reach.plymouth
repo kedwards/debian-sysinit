@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Reach DevOps
+Description=Reach DevOps animated cosmic boot splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/reach
+ScriptFile=/usr/share/plymouth/themes/reach/reach.script

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Personal
+Description=Unbranded cosmic boot splash with live progress and status
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/personal
+ScriptFile=/usr/share/plymouth/themes/personal/personal.script

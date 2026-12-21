@@ -5,11 +5,16 @@ vars:
   # Distro for the iso:* and cloud:* tasks: debian (preseeded netinst, trixie cloud image)
   # or ubuntu (autoinstall live-server ISO, server cloud image).
   DISTRO: '{{.DISTRO | default "debian"}}'
-  # chezmoi's desktop answer for cloud:run (the ISOs pick it in their boot menu): hyprland, i3 or none.
-  DESKTOP: '{{.DESKTOP | default "hyprland"}}'
+  UBUNTU_RELEASE: '{{.UBUNTU_RELEASE | default "26.04"}}'
+  # Ubuntu 26.04 supports i3; newer Ubuntu and Debian Testing default to Hyprland.
+  DESKTOP: '{{.DESKTOP | default (ternary "i3" "hyprland" (and (eq .DISTRO "ubuntu") (eq .UBUNTU_RELEASE "26.04")))}}'
+  WORK: '{{.WORK | default "false"}}'
+  PLYMOUTH_THEME: '{{.PLYMOUTH_THEME | default "none"}}'
+  FIRMWARE: '{{.FIRMWARE | default "uefi"}}'
+  FULL_PROVISION: '{{.FULL_PROVISION | default "0"}}'
   BUILD_SCRIPT: '{{if eq .DISTRO "ubuntu"}}scripts/build-ubuntu.sh{{else}}scripts/build.sh{{end}}'
-  # Ubuntu's installer applies updates and is slower than d-i.
-  INSTALL_TIMEOUT: '{{if eq .DISTRO "ubuntu"}}2400{{else}}600{{end}}'
+  # Maximum installer wait: Ubuntu 15 minutes, Debian 10; exits sooner when done.
+  INSTALL_TIMEOUT: '{{.INSTALL_TIMEOUT | default (ternary "900" "600" (eq .DISTRO "ubuntu"))}}'
 
   KEEP_TEST_DISK: '{{.KEEP_TEST_DISK | default "0"}}'
   # iso:test and iso:run install to a virtio disk, so they build their own
@@ -35,15 +40,15 @@ vars:
   # so the private key is never written to disk. See scripts/container-run.sh.
   SSH_KEY_OP_ITEM: '{{.SSH_KEY_OP_ITEM | default ""}}'
 
-  # Host-side wrapper for every `docker compose run` (mounts, UID/GID, SSH key)
+  # Shared SSH-key wrapper; --host runs test QEMU on the desktop, not in Docker.
   CONTAINER_RUN: bash scripts/container-run.sh
 
   # Display mode for QEMU
   # "gtk" for graphical
   # "none" for headless
-  QEMU_DISPLAY: '{{.QEMU_DISPLAY | default "none"}}'
+  QEMU_DISPLAY: '{{.QEMU_DISPLAY | default "gtk"}}'
 
-  # Target disk for the whole-disk / free-space installer entries
+  # Target disk for the whole-disk installer entry
   # /dev/nvme0n1 = NVMe (default)
   # /dev/sda     = bare metal SATA / IDE
   # /dev/vda     = virtio — VM testing (iso:test forces this)
@@ -56,15 +61,26 @@ vars:
 
   # chezmoi repo applied unattended on first boot (after the base bootstrap).
   # iso:build and iso:run use kedwards/dotfiles when this is empty; for an ISO
-  # without dotfiles run scripts/build.sh directly (iso:test always builds one).
+  # without dotfiles run scripts/build.sh directly (the base iso:test also omits them).
   DOTFILES_REPO: '{{.DOTFILES_REPO | default ""}}'
 
 env:
   SSH_KEY_OP_ITEM: "{{.SSH_KEY_OP_ITEM}}"
+  DISTRO: "{{.DISTRO}}"
+  UBUNTU_RELEASE: "{{.UBUNTU_RELEASE}}"
+  DESKTOP: "{{.DESKTOP}}"
+  WORK: "{{.WORK}}"
+  PLYMOUTH_THEME: "{{.PLYMOUTH_THEME}}"
+  FIRMWARE: "{{.FIRMWARE}}"
 
 tasks:
+  config:test:
+    desc: Check installer configuration without a VM
+    cmds:
+      - python3 scripts/test-config.py
+
   sysinit:builder:
-    desc: Build the workspace container image used for sysinit-iso workflows
+    desc: Build the ISO/image builder container
     # Always run: buildx reuses the layer cache, and a status/sources check only
     # tests whether the image exists, so Dockerfile edits would keep a stale one.
     cmds:
@@ -73,13 +89,13 @@ tasks:
       - docker buildx build --network host --allow network.host -t sysinit-iso-sysinit-iso:latest -f Dockerfile .
 
   sysinit:shell:
-    desc: Open an interactive bash shell inside the workspace container
+    desc: Open a shell in the builder container
     deps: [sysinit:builder]
     cmds:
       - '{{.CONTAINER_RUN}} bash'
 
   iso:build:
-    desc: Build the {{.DISTRO}} installer ISO with baked-in dotfiles (DOTFILES_REPO, default kedwards/dotfiles; DISTRO=debian|ubuntu)
+    desc: Build the {{.DISTRO | title}} installer ISO
     cmds:
       - task: iso:build:plain
         vars:
@@ -90,6 +106,7 @@ tasks:
     deps: [sysinit:builder]
     vars:
       OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
+      AUTO_INSTALL: '{{.AUTO_INSTALL | default "0"}}'
     # Always rebuild: Task's fingerprint covers files only, so a change to DISK,
     # WIFI_*, USER_* or DOTFILES_REPO would otherwise reuse a stale ISO.
     env:
@@ -101,35 +118,36 @@ tasks:
       WIFI_SSID: "{{.WIFI_SSID}}"
       WIFI_PSK: "{{.WIFI_PSK}}"
       DOTFILES_REPO: "{{.ISO_REPO}}"
+      AUTO_INSTALL: "{{.AUTO_INSTALL}}"
     cmds:
       # Task drops empty env values, so clear a DOTFILES_REPO inherited from the shell.
       - '{{if .ISO_REPO}}{{else}}DOTFILES_REPO= {{end}}{{.CONTAINER_RUN}} --pubkey bash {{.BUILD_SCRIPT}}'
 
   iso:test:
-    desc: Run the automated {{.DISTRO}} installer ISO test suite inside the workspace container (builds with DISK=/dev/vda)
+    desc: Test the {{.DISTRO | title}} installer and bootstrap
     deps:
       - task: iso:build:plain
         vars:
           DISK: /dev/vda
           OUTPUT_ISO: "{{.TEST_ISO_FILE}}"
-          # Plain ISO: the dotfiles path reboots into the desktop mid-test.
-          ISO_REPO: ""
+          ISO_REPO: '{{if eq .FULL_PROVISION "1"}}{{.DOTFILES_REPO | default "kedwards/dotfiles"}}{{end}}'
+          AUTO_INSTALL: "1"
     env:
-      TEST_ISO: "/workspace/{{.TEST_ISO_FILE}}"
+      TEST_ISO: "{{.TEST_ISO_FILE}}"
       BOOT_TIMEOUT: "180"
       INSTALL_TIMEOUT: "{{.INSTALL_TIMEOUT}}"
       EXPECT_SUITE: '{{if eq .DISTRO "ubuntu"}}ubuntu{{else}}forky{{end}}'
+      FULL_PROVISION: "{{.FULL_PROVISION}}"
       SSH_PORT: "{{.SSH_PORT}}"
       SSH_USER: "{{.USER_NAME}}"
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
-      # The container's /tmp dies with the container, so a kept disk needs /workspace.
-      TEST_DISK: '{{if eq .KEEP_TEST_DISK "1"}}/workspace/{{.TEST_DISK_FILE}}{{end}}'
+      TEST_DISK: '{{if eq .KEEP_TEST_DISK "1"}}{{.TEST_DISK_FILE}}{{end}}'
     cmds:
       - defer: rm -f {{.TEST_ISO_FILE}}
-      - '{{.CONTAINER_RUN}} --agent bash scripts/test.sh'
+      - '{{.CONTAINER_RUN}} --host --agent bash scripts/test.sh'
 
   iso:run:
-    desc: Install the {{.DISTRO}} ISO to {{.RUN_DISK_FILE}} (kept; replaced on the next run) with your dotfiles baked in and boot it for manual SSH login (host QEMU, builds with DISK=/dev/vda)
+    desc: Install {{.DISTRO | title}} in a fresh VM with dotfiles
     deps:
       - task: iso:build:plain
         vars:
@@ -137,6 +155,7 @@ tasks:
           OUTPUT_ISO: "{{.TEST_ISO_FILE}}"
           # Same default as iso:build, so a manual run installs the real system.
           ISO_REPO: '{{.DOTFILES_REPO | default "kedwards/dotfiles"}}'
+          AUTO_INSTALL: "1"
     env:
       TEST_ISO: "{{.TEST_ISO_FILE}}"
       TEST_DISK: "{{.RUN_DISK_FILE}}"
@@ -149,20 +168,15 @@ tasks:
       - bash scripts/manual-test.sh
 
   iso:boot:
-    desc: Boot the system iso:run installed ({{.RUN_DISK_FILE}}), with SSH on localhost:{{.SSH_PORT}}
+    desc: Boot the installed {{.DISTRO | title}} VM
     preconditions:
       - sh: test -f {{.RUN_DISK_FILE}}
         msg: "{{.RUN_DISK_FILE}} not found; run 'task iso:run' first"
     cmds:
-      - >-
-        qemu-system-x86_64 -enable-kvm -m 4096 -smp 2
-        -drive file={{.RUN_DISK_FILE}},format=qcow2,if=virtio
-        -netdev user,id=net0,hostfwd=tcp::{{.SSH_PORT}}-:22 -device e1000,netdev=net0
-        -device virtio-rng-pci
-        -display gtk
+      - BOOT_ONLY=1 TEST_DISK={{.RUN_DISK_FILE}} SSH_PORT={{.SSH_PORT}} QEMU_DISPLAY=gtk bash scripts/manual-test.sh
 
   cloud:build:
-    desc: Build the {{.DISTRO}} cloud image overlay and NoCloud seed with your dotfiles and DESKTOP={{.DESKTOP}} (DISTRO=debian|ubuntu)
+    desc: Prepare the {{.DISTRO | title}} cloud VM and seed
     cmds:
       - task: cloud:build:plain
         vars:
@@ -188,7 +202,7 @@ tasks:
       - '{{if .CLOUD_REPO}}{{else}}DOTFILES_REPO= {{end}}{{.CONTAINER_RUN}} --pubkey bash scripts/build-image.sh'
 
   cloud:test:
-    desc: Run the automated {{.DISTRO}} cloud image bootstrap test suite inside the workspace container (no dotfiles, no desktop)
+    desc: Test the {{.DISTRO | title}} cloud bootstrap
     deps:
       - task: cloud:build:plain
         vars:
@@ -207,16 +221,16 @@ tasks:
       QEMU_DISPLAY: "{{.QEMU_DISPLAY}}"
     cmds:
       - defer: rm -f {{.CLOUD_TEST_IMAGE}} {{.CLOUD_TEST_SEED_ISO}}
-      - '{{.CONTAINER_RUN}} --agent bash scripts/test-image.sh'
+      - '{{.CONTAINER_RUN}} --host --agent bash scripts/test-image.sh'
 
   cloud:run:
-    desc: Build a fresh {{.DISTRO}} cloud VM with your dotfiles and DESKTOP={{.DESKTOP}}, then boot it (host QEMU, OpenGL display)
+    desc: Create and boot the {{.DISTRO | title}} cloud VM
     deps: [cloud:build]
     cmds:
       - task: cloud:boot
 
   cloud:boot:
-    desc: Boot the existing {{.DISTRO}} cloud VM ({{.CLOUD_IMAGE}}), SSH on localhost:{{.SSH_PORT}}
+    desc: Boot the existing {{.DISTRO | title}} cloud VM
     preconditions:
       - sh: test -f {{.CLOUD_IMAGE}} && test -f {{.CLOUD_SEED_ISO}}
         msg: "{{.CLOUD_IMAGE}} not found; run 'task cloud:run' first"
@@ -231,11 +245,11 @@ tasks:
         -device virtio-vga-gl -display gtk,gl=on
 
   cloud:ssh:
-    desc: SSH into the running VM on localhost:{{.SSH_PORT}}
+    desc: SSH into the cloud VM on port {{.SSH_PORT}}
     cmds:
       - ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p {{.SSH_PORT}} {{.USER_NAME}}@127.0.0.1
 
   clean:
-    desc: Remove generated ISOs, VM disks and seeds (keeps downloaded sources)
+    desc: Remove standard build outputs; keep downloads
     cmds:
       - rm -f debian-*-sysinit.iso debian-*-dotfiles.iso ubuntu-*-sysinit.iso ubuntu-*-dotfiles.iso *-sysinit-test-vda.iso *-sysinit-test-vda.qcow2 *-sysinit-vm.qcow2 sysinit-*-cloud*.qcow2 sysinit-*-cloud*-seed.iso
