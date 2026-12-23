@@ -314,6 +314,7 @@ run_assertions() {
   # Debian installs without cloud-init; Ubuntu keeps it but the installer turns off its network handling.
   assert       "cloud-init absent or off the network" "! dpkg -s cloud-init >/dev/null 2>&1 || test -e /etc/cloud/cloud.cfg.d/subiquity-disable-cloudinit-networking.cfg"
   assert       "NetworkManager active"               "systemctl is-active NetworkManager"
+  assert       "systemd-networkd not running"         "! systemctl is-active systemd-networkd.service systemd-networkd.socket"
   assert       "interfaces has only loopback"        "! grep -qE '^(auto|allow-hotplug|iface) +[^l]' /etc/network/interfaces"
   assert       "installed suite is ${EXPECT_SUITE}"      "grep -qw ${EXPECT_SUITE} /etc/os-release"
   assert       "chezmoi desktop is ${EXPECT_DESKTOP}"    "grep -q 'desktop = \"${EXPECT_DESKTOP}\"' ~/.config/chezmoi/chezmoi.toml"

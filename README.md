@@ -131,6 +131,11 @@ Ubuntu uses Subiquity's network screen instead; the Debian `netcfg` limitation d
 Ubuntu's WiFi support. Wireless hardware still needs firmware supported by the chosen upstream ISO.
 Debian 13 netinst images include `non-free-firmware`, including Intel wireless firmware.
 
+On Ubuntu's network screen, wait until the WiFi interface shows an IP address before continuing. If
+none appears, the passphrase is the first thing to check: the field is masked, and a rejected
+passphrase looks like a DHCP failure. To see the reason, press Ctrl+Alt+F2 and run
+`journalctl -b | grep -i handshake`; `pre-shared key may be incorrect` means the passphrase was rejected.
+
 ### Debian installer ISO
 
 The custom ISO:
@@ -160,6 +165,7 @@ ISO with the same first-boot setup and four installation choices:
 - explicitly selects the Ubuntu archive instead of accepting an offline fallback.
   Wired DHCP routes are preserved during installer network reconfiguration; this installer-only
   setting is removed before NetworkManager takes over the installed system
+- NetworkManager alone manages the installed system's network; systemd-networkd is disabled
 - the user, SSH access, passwordless sudo, desktop/work answers and first-boot bootstrap match Debian
 - cloud-init stays installed (Ubuntu's installer uses it) but with its network handling turned off
 

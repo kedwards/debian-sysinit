@@ -72,10 +72,29 @@ autoinstall:
       # Like Debian with network-manager: NetworkManager owns every interface (and the desktop's Wi-Fi panel works).
       printf 'network: {config: disabled}\n' > /target/etc/cloud/cloud.cfg.d/subiquity-disable-cloudinit-networking.cfg
       netplan set --root-dir /target ethernets.wired.critical=null
+      # The network screen drops DHCP from interfaces without an address at that moment
+      # (unplugged ethernet, WiFi not connected yet), which would leave them link-local only.
+      python3 - <<'PY'
+      import yaml
+      path = "/target/etc/netplan/00-installer-config.yaml"
+      with open(path) as f:
+          data = yaml.safe_load(f)
+      net = data["network"]
+      used = {i for kind in ("bonds", "bridges") for d in (net.get(kind) or {}).values() for i in d.get("interfaces", [])}
+      used |= {d.get("link") for d in (net.get("vlans") or {}).values()}
+      for kind in ("ethernets", "wifis"):
+          for name, dev in (net.get(kind) or {}).items():
+              if name not in used and not {"dhcp4", "dhcp6", "addresses"} & dev.keys():
+                  dev["dhcp4"] = True
+      with open(path, "w") as f:
+          yaml.safe_dump(data, f)
+      PY
       printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > /target/etc/netplan/01-network-manager-all.yaml
       chmod 0600 /target/etc/netplan/01-network-manager-all.yaml
       printf 'GRUB_DISABLE_OS_PROBER=false\n' >> /target/etc/default/grub
       curtin in-target -- chown -R "$u:$u" /home/$u/.config
       curtin in-target -- chown "$u:$u" /opt
       curtin in-target -- update-grub
+      # Otherwise networkd also configures every interface, through dracut's catch-all .network file.
+      curtin in-target -- systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
       curtin in-target -- systemctl enable NetworkManager.service sysinit-bootstrap.service

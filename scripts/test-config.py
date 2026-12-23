@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 
@@ -518,6 +519,40 @@ esac
                 line for line in content.splitlines()
                 if not line.lstrip().startswith("#")
             ))
+
+    def test_ubuntu_restores_dhcp_dropped_by_the_network_screen(self):
+        template = (ROOT / "seed/autoinstall.yaml.tmpl").read_text()
+        repair = textwrap.dedent(
+            re.search(r"python3 - <<'PY'\n(.*?)\n +PY\n", template, re.DOTALL).group(1)
+        )
+        ap = {"access-points": {"net": {"password": "unused-pass"}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "etc/netplan/00-installer-config.yaml"
+            config.parent.mkdir(parents=True)
+            # JSON stands in for YAML, so the tests need no PyYAML.
+            config.write_text(json.dumps({"network": {
+                "version": 2,
+                "ethernets": {
+                    "unplugged": {"match": {"macaddress": "02:00:00:00:00:01"}},
+                    "static": {"addresses": ["192.0.2.2/24"]},
+                    "member": {},
+                },
+                "bonds": {"bond0": {"interfaces": ["member"], "dhcp4": True}},
+                "wifis": {"wlan0": ap},
+            }}))
+            (Path(tmp) / "yaml.py").write_text(
+                "from json import load as safe_load, dump as safe_dump\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", repair.replace("/target/", f"{tmp}/")],
+                env={**os.environ, "PYTHONPATH": tmp}, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            net = json.loads(config.read_text())["network"]
+        self.assertEqual(net["wifis"]["wlan0"], {**ap, "dhcp4": True})
+        self.assertTrue(net["ethernets"]["unplugged"]["dhcp4"])
+        self.assertEqual(net["ethernets"]["static"], {"addresses": ["192.0.2.2/24"]})
+        self.assertEqual(net["ethernets"]["member"], {})
 
     def test_hardware_waits_but_test_media_can_autostart(self):
         for auto, timeout in [("0", "-1"), ("1", "5")]:
