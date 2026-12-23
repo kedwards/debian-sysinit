@@ -162,6 +162,10 @@ class InstallerConfigTests(unittest.TestCase):
                 self.assertIn("Plymouth.SetMessageFunction(", script)
                 # Boot status updates are systemd unit names; the splash keeps its static line.
                 self.assertNotIn("Plymouth.SetUpdateStatusFunction(", script)
+                # Displays change during boot (GPU driver takeover, external monitors): sizes are
+                # read per display and re-checked every frame, never once for the whole canvas.
+                self.assertNotRegex(script, r"Window\.Get(Width|Height)\(\)")
+                self.assertRegex(script, r"fun refresh_callback\(\)\s*\{\s*update_layouts\(\);")
                 # Every image the script loads ships with the theme.
                 images = set(re.findall(r'Image\("([^"]+)"\)', script))
                 self.assertIn("background.png", images)
