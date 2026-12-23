@@ -27,9 +27,6 @@ preflight_checks() {
   done
   # The name goes unquoted into shell, YAML and file names.
   [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "ERROR: invalid USER_NAME '$USER_NAME'"; exit 1; }
-  if [[ -n "${WIFI_SSID:-}" && -z "${WIFI_PSK:-}" ]]; then
-    echo "ERROR: WIFI_SSID is set but WIFI_PSK is empty"; exit 1
-  fi
 }
 
 download_and_verify_iso() {
@@ -71,11 +68,10 @@ render_autoinstall_variants() {
 
   mkdir -p "$WORK_DIR/sysinit"
   # Values go in as JSON, which YAML reads as flow style: no quoting or escaping
-  # problems with Wi-Fi passphrases, keys or the password hash.
+  # problems with keys or the password hash.
   TEMPLATE="$TEMPLATE" OUT_DIR="$WORK_DIR/sysinit" DISK="$DISK" USER_NAME="$USER_NAME" \
     PASSWORD_HASH="$password_hash" SSH_PUB_KEY="$ssh_pub_key" \
-    DESKTOP="$DESKTOP" WORK="$WORK" PLYMOUTH_THEME="$PLYMOUTH_THEME" \
-    WIFI_SSID="${WIFI_SSID:-}" WIFI_PSK="${WIFI_PSK:-}" python3 -I - <<'PY'
+    DESKTOP="$DESKTOP" WORK="$WORK" PLYMOUTH_THEME="$PLYMOUTH_THEME" python3 -I - <<'PY'
 import json, os
 
 e = os.environ
@@ -89,26 +85,17 @@ wired_net = {
     "version": 2,
     "ethernets": {"wired": {"match": {"name": "e*"}, "dhcp4": True, "critical": True}},
 }
-wifi_net = None
-if e["WIFI_SSID"]:
-    wifi_net = {
-        "version": 2,
-        "ethernets": {"wired": {"match": {"name": "e*"}, "dhcp4": True, "optional": True}},
-        "wifis": {"wifi": {"match": {"name": "wl*"}, "dhcp4": True,
-                           "access-points": {e["WIFI_SSID"]: {"password": e["WIFI_PSK"]}}}},
-    }
-
 for net in ("wired", "wifi"):
     for part in ("disk", "manual"):
+        # WiFi always uses the network screen: credentials never go on the ISO.
         interactive = []
-        if net == "wifi" and not wifi_net:
+        if net == "wifi":
             interactive.append("network")
         if part == "manual":
             interactive.append("storage")
         out = tmpl
         out = out.replace("@@INTERACTIVE@@", json.dumps(interactive))
-        network = wifi_net if net == "wifi" else wired_net
-        net_line = "network: " + json.dumps(network) if network else ""
+        net_line = "network: " + json.dumps(wired_net) if net == "wired" else ""
         out = out.replace("  @@NETWORK@@\n", f"  {net_line}\n" if net_line else "")
         out = out.replace("@@STORAGE@@", "storage: " + json.dumps(storage[part]))
         out = out.replace("@@PASSWORD_HASH@@", json.dumps(e["PASSWORD_HASH"]))
@@ -142,8 +129,6 @@ configure_grub() {
 
   write_grub_theme "$SEED_DIR" "$WORK_DIR/grub-theme"
 
-  local wifi_label="WiFi"
-  [[ -n "${WIFI_SSID:-}" ]] && wifi_label="WiFi, baked-in network"
   local grub_cfg
   grub_cfg="$(grub_cfg_header '$prefix/sysinit/theme.txt')"$'\n'
 
@@ -161,7 +146,7 @@ configure_grub() {
     for net in wired wifi; do
       case "$net" in
         wired) net_label="Ethernet" ;;
-        wifi) net_label="$wifi_label" ;;
+        wifi) net_label="WiFi" ;;
       esac
       # NoCloud seed on the ISO (`\;` is GRUB's escape for the `;`); `autoinstall` skips the
       # "continue with autoinstall?" confirmation.

@@ -449,18 +449,16 @@ _render_preseed_variant() {
 #
 # Network:
 #   wired  DHCP over ethernet, fully unattended
-#   wifi   interactive: prompts for interface/SSID/passphrase — unless
-#          WIFI_SSID and WIFI_PSK are set at build time, which bakes them in
-#          for a hands-off wireless install (private build; the credentials
-#          end up in plain text in the ISO, so don't distribute it)
+#   wifi   interactive: prompts for interface/SSID/passphrase. Credentials are
+#          never baked into the ISO, where they would be readable in plain text.
 #
 # Partitioning:
 #   disk    LVM on the whole disk, erasing it (unattended)
 #   manual  the installer's partitioning screen (interactive)
 #
-# Without baked-in credentials WiFi stays interactive: d-i's netcfg only speaks
-# WPA2-PSK — it cannot negotiate WPA3 or WPA3-transition (PMF) and fails with
-# "the exchange of keys and association with the access point failed".
+# d-i's netcfg only speaks WPA2-PSK — it cannot negotiate WPA3 or
+# WPA3-transition (PMF) and fails with "the exchange of keys and association
+# with the access point failed".
 render_preseed_variants() {
   local template="$1" work_dir="$2"
   local disk="$3" user_name="$4" user_password="$5" ssh_pub_key="$6"
@@ -475,26 +473,12 @@ render_preseed_variants() {
   } > "$wired_net"
 
   # WiFi — un-preseeded interface/SSID/passphrase make d-i prompt for them
-  # (boot priority=high surfaces only those). With WIFI_SSID/WIFI_PSK set,
-  # answer them instead.
+  # (boot priority=high surfaces only those).
   local wifi_net="$work_dir/net-wifi.cfg"
   {
     printf 'd-i netcfg/get_hostname string debian\n'
     printf 'd-i netcfg/get_domain string local\n'
   } > "$wifi_net"
-  if [[ -n "${WIFI_SSID:-}" ]]; then
-    [[ -n "${WIFI_PSK:-}" ]] || { echo "ERROR: WIFI_SSID is set but WIFI_PSK is empty" >&2; return 1; }
-    {
-      printf 'd-i netcfg/choose_interface select auto\n'
-      printf 'd-i netcfg/disable_dhcp boolean false\n'
-      # netcfg first asks this scan-list question (no default); only "manual" makes it read wireless_essid.
-      printf 'd-i netcfg/wireless_show_essids select manual\n'
-      printf 'd-i netcfg/wireless_essid string %s\n' "$WIFI_SSID"
-      printf 'd-i netcfg/wireless_essid_again string %s\n' "$WIFI_SSID"
-      printf 'd-i netcfg/wireless_security_type select wpa\n'
-      printf 'd-i netcfg/wireless_wpa string %s\n' "$WIFI_PSK"
-    } >> "$wifi_net"
-  fi
 
   local part_disk="$work_dir/part-disk.cfg"
   {

@@ -55,9 +55,12 @@ Hyprland is rejected on Ubuntu releases older than 26.10.
 BIOS and UEFI menus each offer four choices for that desktop:
 
 - **ERASES WHOLE DISK (Ethernet)** — unattended LVM installation to `DISK`.
-- **ERASES WHOLE DISK (WiFi)** — the same layout, with network prompts unless credentials are embedded.
+- **ERASES WHOLE DISK (WiFi)** — the same layout, with network prompts.
 - **choose partitions (Ethernet)** — opens the installer's partitioning screen.
-- **choose partitions (WiFi)** — opens partitioning and, unless credentials are embedded, network setup.
+- **choose partitions (WiFi)** — opens partitioning and network setup.
+
+Partitioning choices (including disk encryption) come only from "choose partitions" and
+WiFi credentials only from the WiFi network prompts; neither is ever stored on the ISO.
 
 Hardware ISOs **wait for an explicit selection**; they do not erase a disk after a countdown.
 Only the disposable media built by `iso:test` and `iso:run` automatically starts installation.
@@ -118,8 +121,8 @@ entries leave disk selection to you.
 
 ### WiFi
 
-For WiFi menu entries, credentials are not embedded by default: the installer prompts for the interface, SSID,
-and WPA passphrase. Prefer a wired connection (a USB-C dock or phone USB tethering both appear as
+For WiFi menu entries the installer prompts for the interface, SSID and WPA passphrase; credentials
+are never embedded in the ISO. Prefer a wired connection (a USB-C dock or phone USB tethering both appear as
 ethernet and work with the Ethernet entries). Debian's installer `netcfg` only speaks WPA2-PSK; it cannot
 negotiate WPA3 or WPA3-transition (PMF) and fails with *"the exchange of keys and association with the
 access point failed"*.
@@ -127,17 +130,6 @@ access point failed"*.
 Ubuntu uses Subiquity's network screen instead; the Debian `netcfg` limitation does not describe
 Ubuntu's WiFi support. Wireless hardware still needs firmware supported by the chosen upstream ISO.
 Debian 13 netinst images include `non-free-firmware`, including Intel wireless firmware.
-
-**Private hands-off wireless build.** Set `WIFI_SSID` and `WIFI_PSK` at build time and the WiFi entries
-use them instead of prompting:
-
-```bash path=null start=null
-WIFI_SSID='my-network' WIFI_PSK='passphrase' task iso:build
-```
-
-The credentials are stored in plain text inside the ISO,
-so the ISO is tied to that network and must not be shared. Build it, use it, delete it.
-Debian's WPA2-PSK restriction still applies. The label changes to "WiFi, baked-in network".
 
 ### Debian installer ISO
 
@@ -164,7 +156,7 @@ ISO with the same first-boot setup and four installation choices:
 - one NoCloud seed per entry in `/sysinit/<net>-<part>/` on the ISO, picked with `ds=nocloud;s=...` on the
   kernel command line, with the autoinstall rendered from `seed/autoinstall.yaml.tmpl`
 - whole disk: LVM using all of `DISK`; choose partitions: the storage screen.
-  WiFi without embedded credentials shows the network screen
+  WiFi shows the network screen
 - explicitly selects the Ubuntu archive instead of accepting an offline fallback.
   Wired DHCP routes are preserved during installer network reconfiguration; this installer-only
   setting is removed before NetworkManager takes over the installed system
@@ -347,7 +339,6 @@ the variables declared at the top of `Taskfile.yml`.
 - `INSTALL_TIMEOUT` — ISO installer limit in seconds: 900 for Ubuntu, 600 for Debian
 - `KEEP_TEST_DISK` — set to `1` to preserve the ISO test disk as `<distro>-sysinit-test-vda.qcow2`
 - `DISK` — whole-disk installer target, default `/dev/nvme0n1`; `iso:test`/`iso:run` force `/dev/vda`
-- `WIFI_SSID`, `WIFI_PSK` — bake a WiFi network into the ISO for a private hands-off wireless build
 - `OUTPUT_ISO` — output path for `scripts/build.sh` and `scripts/build-ubuntu.sh`
 - `OUTPUT_IMAGE`, `OUTPUT_SEED` — cloud overlay and seed ISO paths for `scripts/build-image.sh`
 - `IMAGE`, `SEED_ISO` — cloud overlay and seed ISO for `scripts/test-image.sh`
@@ -403,5 +394,4 @@ These artifacts are ignored by git.
   SSH access and passwordless sudo.
 - Change credentials before installing on real hardware. Changing `USER_PASSWORD` does not disable
   passwordless sudo; that policy is set in the installer/cloud templates.
-- Treat customized installation media as private: Debian preseed passwords and embedded WiFi
-  credentials are readable from the ISO.
+- Treat customized installation media as private: Debian preseed passwords are readable from the ISO.

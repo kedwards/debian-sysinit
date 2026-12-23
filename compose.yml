@@ -47,8 +47,6 @@ services:
       TEST_ISO: ${TEST_ISO:-}
       USER_NAME: ${USER_NAME:-devops}
       USER_PASSWORD: ${USER_PASSWORD:-devops}
-      WIFI_PSK: ${WIFI_PSK:-}
-      WIFI_SSID: ${WIFI_SSID:-}
     volumes:
       - .:/workspace
       # Optional host paths default to /dev/null

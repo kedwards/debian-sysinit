@@ -152,17 +152,14 @@ print(offset)
 #
 # preseed/file=/preseed-<net>-<part>.cfg points to the file inside the initrd.
 # Fully answered variants boot with auto=true + priority=critical and no
-# prompts. Variants that need input (manual partitioning, or WiFi without
-# baked-in credentials) drop auto=true/quiet and use priority=high so d-i asks
+# prompts. Variants that need input (manual partitioning or WiFi) drop
+# auto=true/quiet and use priority=high so d-i asks
 # only the un-preseeded questions and the rest stays unattended.
 #
 # The first entry (Ethernet, whole disk) is the VM test's unattended default.
 # ---------------------------------------------------------------------------
 configure_bootloaders() {
   echo "Configuring bootloaders ..."
-
-  local wifi_label="WiFi"
-  [[ -n "${WIFI_SSID:-}" ]] && wifi_label="WiFi, baked-in network"
 
   write_grub_theme "$SEED_DIR" "$ISO_EXTRACT/boot/grub/sysinit"
 
@@ -203,12 +200,11 @@ configure_bootloaders() {
     for net in wired wifi; do
       case "$net" in
         wired) net_label="Ethernet" ;;
-        wifi)  net_label="$wifi_label" ;;
+        wifi)  net_label="WiFi" ;;
       esac
 
       unattended=1
-      [[ "$part" == manual ]] && unattended=0
-      [[ "$net" == wifi && -z "${WIFI_SSID:-}" ]] && unattended=0
+      [[ "$part" == manual || "$net" == wifi ]] && unattended=0
       if (( unattended )); then
         params="auto=true priority=critical preseed/file=/preseed-$net-$part.cfg quiet"
       else

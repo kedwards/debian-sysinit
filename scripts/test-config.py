@@ -29,8 +29,7 @@ def bash(script, **env):
         ["bash", "-eu", "-o", "pipefail", "-c",
          f'source "{ROOT}/scripts/lib/common.sh"\n{script}'],
         env={**os.environ, "DISTRO": "debian", "DESKTOP": "", "WORK": "false",
-             "UBUNTU_RELEASE": "26.04", "AUTO_INSTALL": "0", "PLYMOUTH_THEME": "none",
-             "WIFI_SSID": "", "WIFI_PSK": "", **env},
+             "UBUNTU_RELEASE": "26.04", "AUTO_INSTALL": "0", "PLYMOUTH_THEME": "none", **env},
         text=True, capture_output=True,
     )
 

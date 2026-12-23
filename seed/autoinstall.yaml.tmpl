@@ -1,7 +1,7 @@
 # Ubuntu autoinstall (Subiquity), the counterpart of preseed.cfg.tmpl. One NoCloud seed per
 # boot menu entry is rendered by scripts/build-ubuntu.sh into /sysinit/<net>-<part>/user-data on the ISO:
-#   @@INTERACTIVE@@  screens still shown: network (Wi-Fi without baked-in credentials), storage (manual)
-#   @@NETWORK@@      wired DHCP or baked-in Wi-Fi config, omitted for interactive Wi-Fi
+#   @@INTERACTIVE@@  screens still shown: network (Wi-Fi), storage (manual)
+#   @@NETWORK@@      wired DHCP, omitted for Wi-Fi (the network screen asks)
 #   @@STORAGE@@      whole disk (LVM), or a default for the storage screen
 #   @@USER_NAME@@, @@PASSWORD_HASH@@, @@SSH_PUB_KEY@@
 autoinstall:

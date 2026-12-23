@@ -54,11 +54,6 @@ vars:
   # /dev/vda     = virtio — VM testing (iso:test forces this)
   DISK: '{{.DISK | default "/dev/nvme0n1"}}'
 
-  # Optional private build: bake a WiFi network into the ISO for a hands-off
-  # wireless install. Credentials are stored in plain text in the ISO.
-  WIFI_SSID: '{{.WIFI_SSID | default ""}}'
-  WIFI_PSK: '{{.WIFI_PSK | default ""}}'
-
   # chezmoi repo applied unattended on first boot (after the base bootstrap).
   # iso:build and iso:run use kedwards/dotfiles when this is empty; for an ISO
   # without dotfiles run scripts/build.sh directly (the base iso:test also omits them).
@@ -108,15 +103,13 @@ tasks:
       OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
       AUTO_INSTALL: '{{.AUTO_INSTALL | default "0"}}'
     # Always rebuild: Task's fingerprint covers files only, so a change to DISK,
-    # WIFI_*, USER_* or DOTFILES_REPO would otherwise reuse a stale ISO.
+    # USER_* or DOTFILES_REPO would otherwise reuse a stale ISO.
     env:
       # Relative paths land in the repo root (the container's /workspace).
       OUTPUT_ISO: '{{.OUTPUT_ISO}}'
       DISK: "{{.DISK}}"
       USER_NAME: "{{.USER_NAME}}"
       USER_PASSWORD: "{{.USER_PASSWORD}}"
-      WIFI_SSID: "{{.WIFI_SSID}}"
-      WIFI_PSK: "{{.WIFI_PSK}}"
       DOTFILES_REPO: "{{.ISO_REPO}}"
       AUTO_INSTALL: "{{.AUTO_INSTALL}}"
     cmds:
