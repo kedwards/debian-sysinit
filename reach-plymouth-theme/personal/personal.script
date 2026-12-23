@@ -1,69 +1,140 @@
 # Personal Plymouth theme: the GitHub banner composition (background.png, made by
 # scripts/make-theme-art.sh) with a live progress bar and status line under its caption.
 # bar-*.png are shared with the reach theme and copied in at build time.
-
-screen.w = Window.GetWidth();
-screen.h = Window.GetHeight();
-center.x = screen.w / 2;
+# The display handling is the same as in reach.script: change both.
 
 Window.SetBackgroundTopColor(0.015, 0.012, 0.045);
 Window.SetBackgroundBottomColor(0.005, 0.008, 0.025);
 
-# Scale the 16:9 background to cover the active display.
-background.original = Image("background.png");
-scale.x = screen.w / background.original.GetWidth();
-scale.y = screen.h / background.original.GetHeight();
-if (scale.x > scale.y) { scale = scale.x; } else { scale = scale.y; }
-background.image = background.original.Scale(
-    Math.Int(background.original.GetWidth() * scale),
-    Math.Int(background.original.GetHeight() * scale)
-);
-background.sprite = Sprite(background.image);
-background.sprite.SetPosition(
-    Math.Int((screen.w - background.image.GetWidth()) / 2),
-    Math.Int((screen.h - background.image.GetHeight()) / 2),
-    -1000
-);
+art.background = Image("background.png");
+art.track = Image("bar-track.png");
+art.fill = Image("bar-fill.png");
+art.glow = Image("bar-glow.png");
 
-ui.scale = screen.w / 1920;
-if (ui.scale < 0.52) { ui.scale = 0.52; }
-if (ui.scale > 1.0) { ui.scale = 1.0; }
-
-# Bar and status under the banner caption.
-bar.width = Math.Int(760 * ui.scale);
-bar.height = Math.Int(14 * ui.scale);
-bar.x = center.x - bar.width / 2;
-bar.y = Math.Int(screen.h * 0.735);
-bar.track.original = Image("bar-track.png");
-bar.track.image = bar.track.original.Scale(bar.width, bar.height);
-bar.track.sprite = Sprite(bar.track.image);
-bar.track.sprite.SetPosition(bar.x, bar.y, 30);
-bar.fill.original = Image("bar-fill.png");
-bar.fill.sprite = Sprite();
-bar.fill.sprite.SetPosition(bar.x, bar.y, 31);
-bar.glow.image = Image("bar-glow.png");
-bar.glow.sprite = Sprite(bar.glow.image);
-bar.glow.sprite.SetOpacity(0.0);
-
-status.image = Image.Text("Initializing your system...", 0.72, 0.75, 0.93, 0.95, "Sans " + Math.Int(20 * ui.scale));
-status.sprite = Sprite(status.image);
-status.sprite.SetPosition(center.x - status.image.GetWidth() / 2, Math.Int(screen.h * 0.775), 40);
-
+# Shown state, kept outside the layouts so that a rebuilt one picks it up.
+status.text = "Initializing your system...";
+status.red = 0.72;
+status.green = 0.75;
+status.blue = 0.93;
+password.visible = 0;
+password.prompt = "";
+password.bullets = "";
 boot.progress = 0.0;
 refresh.count = 0;
 
-password.prompt.sprite = Sprite();
-password.prompt.sprite.SetOpacity(0.0);
-password.sprite = Sprite();
-password.sprite.SetOpacity(0.0);
+# One layout per display. Displays come and go during boot: the GPU driver replaces the
+# firmware framebuffer, usually in another resolution, and then adds external monitors.
+# Plymouth centers displays of different sizes on one shared canvas, where the smaller
+# ones only show a crop, so each display gets its own stretch of canvas instead. The
+# stretch is wider than any display: scaled backgrounds overhang their display's sides.
+layouts.count = 0;
+layouts.spacing = 20000;
+
+fun draw_status(ui)
+{
+    ui.status.image = Image.Text(status.text, status.red, status.green, status.blue, 0.95, "Sans " + Math.Int(20 * ui.scale));
+    ui.status.sprite.SetImage(ui.status.image);
+    ui.status.sprite.SetPosition(ui.center - ui.status.image.GetWidth() / 2, Math.Int(ui.h * 0.775), 40);
+}
+
+fun draw_progress(ui)
+{
+    ui.fill.width = Math.Int(ui.bar.width * boot.progress);
+    if (ui.fill.width < 1) { ui.fill.width = 1; }
+    ui.fill.image = art.fill.Scale(ui.fill.width, ui.bar.height);
+    ui.fill.sprite.SetImage(ui.fill.image);
+}
+
+# Keep a disk-encryption prompt visible.
+fun draw_password(ui)
+{
+    if (password.visible)
+    {
+        ui.prompt.image = Image.Text(password.prompt, 1.0, 1.0, 1.0, 1.0, "Sans " + Math.Int(20 * ui.scale));
+        ui.prompt.sprite.SetImage(ui.prompt.image);
+        ui.prompt.sprite.SetPosition(ui.center - ui.prompt.image.GetWidth() / 2, Math.Int(ui.h * 0.84), 1000);
+        ui.bullets.image = Image.Text(password.bullets, 0.9, 0.92, 1.0, 1.0, "Sans " + Math.Int(18 * ui.scale));
+        ui.bullets.sprite.SetImage(ui.bullets.image);
+        ui.bullets.sprite.SetPosition(ui.center - ui.bullets.image.GetWidth() / 2, Math.Int(ui.h * 0.88), 1000);
+    }
+    ui.prompt.sprite.SetOpacity(password.visible);
+    ui.bullets.sprite.SetOpacity(password.visible);
+}
+
+fun new_layout(left, width, height)
+{
+    ui.w = width;
+    ui.h = height;
+    ui.center = left + width / 2;
+
+    # Scale the 16:9 background to cover the display.
+    cover = width / art.background.GetWidth();
+    if (cover < height / art.background.GetHeight()) { cover = height / art.background.GetHeight(); }
+    ui.background.image = art.background.Scale(
+        Math.Int(art.background.GetWidth() * cover),
+        Math.Int(art.background.GetHeight() * cover)
+    );
+    ui.background.sprite = Sprite(ui.background.image);
+    ui.background.sprite.SetPosition(
+        Math.Int(ui.center - ui.background.image.GetWidth() / 2),
+        Math.Int((height - ui.background.image.GetHeight()) / 2),
+        -1000
+    );
+
+    # Keep UI proportional on smaller framebuffer modes.
+    ui.scale = width / 1920;
+    if (ui.scale < 0.52) { ui.scale = 0.52; }
+    if (ui.scale > 1.0) { ui.scale = 1.0; }
+
+    # Bar and status under the banner caption.
+    ui.bar.width = Math.Int(760 * ui.scale);
+    ui.bar.height = Math.Int(14 * ui.scale);
+    ui.bar.x = ui.center - ui.bar.width / 2;
+    ui.bar.y = Math.Int(height * 0.735);
+    ui.track.image = art.track.Scale(ui.bar.width, ui.bar.height);
+    ui.track.sprite = Sprite(ui.track.image);
+    ui.track.sprite.SetPosition(ui.bar.x, ui.bar.y, 30);
+    ui.fill.sprite = Sprite();
+    ui.fill.sprite.SetPosition(ui.bar.x, ui.bar.y, 31);
+    ui.glow.sprite = Sprite(art.glow);
+    ui.glow.sprite.SetOpacity(0.0);
+    ui.status.sprite = Sprite();
+    ui.prompt.sprite = Sprite();
+    ui.bullets.sprite = Sprite();
+
+    draw_progress(ui);
+    draw_status(ui);
+    draw_password(ui);
+    return ui;
+}
+
+# Runs on every frame: besides hotplugs, Plymouth also moves the displays back to the
+# center of the shared canvas after each message or password update.
+fun update_layouts()
+{
+    index = 0;
+    while (Window.GetWidth(index))
+    {
+        left = index * layouts.spacing;
+        width = Window.GetWidth(index);
+        height = Window.GetHeight(index);
+        if (index >= layouts.count || layouts[index].w != width || layouts[index].h != height)
+        {
+            layouts[index] = new_layout(left, width, height);
+        }
+        Window.SetX(index, left);
+        Window.SetY(index, 0);
+        index++;
+    }
+    for (gone = index; gone < layouts.count; gone++) { layouts[gone] = NULL; }
+    layouts.count = index;
+}
+update_layouts();
 
 fun boot_progress_callback(duration, progress)
 {
     boot.progress = progress;
-    fill.width = Math.Int(bar.width * progress);
-    if (fill.width < 1) { fill.width = 1; }
-    fill.image = bar.fill.original.Scale(fill.width, bar.height);
-    bar.fill.sprite.SetImage(fill.image);
+    for (index = 0; index < layouts.count; index++) { draw_progress(layouts[index]); }
 }
 Plymouth.SetBootProgressFunction(boot_progress_callback);
 
@@ -71,9 +142,11 @@ fun update_status_callback(text)
 {
     if (text != "")
     {
-        status.image = Image.Text(text, 0.78, 0.81, 0.98, 0.96, "Sans " + Math.Int(20 * ui.scale));
-        status.sprite.SetImage(status.image);
-        status.sprite.SetX(center.x - status.image.GetWidth() / 2);
+        status.text = text;
+        status.red = 0.78;
+        status.green = 0.81;
+        status.blue = 0.98;
+        for (index = 0; index < layouts.count; index++) { draw_status(layouts[index]); }
     }
 }
 # Boot status updates are systemd unit names ("systemd-networkd-wait-online.service"):
@@ -81,39 +154,35 @@ fun update_status_callback(text)
 # progress, e.g. "Installing base packages") replaces it.
 Plymouth.SetMessageFunction(update_status_callback);
 
+# Gentle moving glint over the bar; progress itself remains real boot progress.
 fun refresh_callback()
 {
+    update_layouts();
     refresh.count++;
-    if (bar.width > 0)
+    for (index = 0; index < layouts.count; index++)
     {
-        glow.x = bar.x + (refresh.count * Math.Int(3 * ui.scale)) % bar.width;
-        bar.glow.sprite.SetX(glow.x - bar.glow.image.GetWidth() / 2);
-        bar.glow.sprite.SetY(bar.y - Math.Int(7 * ui.scale));
-        if (boot.progress < 1.0) { bar.glow.sprite.SetOpacity(0.42); }
-        else { bar.glow.sprite.SetOpacity(0.0); }
+        ui = layouts[index];
+        glint = ui.bar.x + (refresh.count * Math.Int(3 * ui.scale)) % ui.bar.width;
+        ui.glow.sprite.SetPosition(glint - art.glow.GetWidth() / 2, ui.bar.y - Math.Int(7 * ui.scale), 0);
+        if (boot.progress < 1.0) { ui.glow.sprite.SetOpacity(0.42); }
+        else { ui.glow.sprite.SetOpacity(0.0); }
     }
 }
 Plymouth.SetRefreshFunction(refresh_callback);
 
-# Keep a disk-encryption prompt visible.
 fun display_password_callback(prompt, bullet_count)
 {
-    password.prompt.image = Image.Text(prompt, 1.0, 1.0, 1.0, 1.0, "Sans " + Math.Int(20 * ui.scale));
-    password.prompt.sprite.SetImage(password.prompt.image);
-    password.prompt.sprite.SetOpacity(1.0);
-    password.prompt.sprite.SetPosition(center.x - password.prompt.image.GetWidth() / 2, Math.Int(screen.h * 0.84), 1000);
+    password.visible = 1;
+    password.prompt = prompt;
     password.bullets = "";
-    for (i = 0; i < bullet_count; i++) { password.bullets = password.bullets + "* "; }
-    password.image = Image.Text(password.bullets, 0.9, 0.92, 1.0, 1.0, "Sans " + Math.Int(18 * ui.scale));
-    password.sprite.SetImage(password.image);
-    password.sprite.SetOpacity(1.0);
-    password.sprite.SetPosition(center.x - password.image.GetWidth() / 2, Math.Int(screen.h * 0.88), 1000);
+    for (typed = 0; typed < bullet_count; typed++) { password.bullets = password.bullets + "* "; }
+    for (index = 0; index < layouts.count; index++) { draw_password(layouts[index]); }
 }
 Plymouth.SetDisplayPasswordFunction(display_password_callback);
 
 fun display_normal_callback()
 {
-    password.prompt.sprite.SetOpacity(0.0);
-    password.sprite.SetOpacity(0.0);
+    password.visible = 0;
+    for (index = 0; index < layouts.count; index++) { draw_password(layouts[index]); }
 }
 Plymouth.SetDisplayNormalFunction(display_normal_callback);

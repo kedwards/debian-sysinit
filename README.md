@@ -107,8 +107,9 @@ for the menu: reach's is the splash art with its static progress bar blended out
 banner composition. ASCII DejaVu menu fonts are in `reach-splash-assets/fonts/`. Regenerate all
 derived art with `scripts/make-theme-art.sh` (needs ImageMagick and `grub-mkfont`). GRUB only decodes
 baseline JPEGs, not progressive ones. The splash shows no systemd unit names: its status line is static
-during boot and shows the bootstrap's progress messages on first boot. Cloud images get the same theme
-files through `user-data`.
+during boot and shows the bootstrap's progress messages on first boot. It is laid out per display and
+follows display changes during boot (the GPU driver replacing the firmware framebuffer, external
+monitors). Cloud images get the same theme files through `user-data`.
 
 ```bash path=null start=null
 task iso:build PLYMOUTH_THEME=personal
