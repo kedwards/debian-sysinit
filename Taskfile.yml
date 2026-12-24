@@ -30,13 +30,20 @@ vars:
   CLOUD_TEST_IMAGE: 'sysinit-{{.DISTRO}}-cloud-test.qcow2'
   CLOUD_TEST_SEED_ISO: 'sysinit-{{.DISTRO}}-cloud-test-seed.iso'
 
-  # Default user name; USER_PASSWORD is opt-in and empty by default so no
-  # credentials are baked into the ISO/cloud seed (the installer prompts instead).
+  # Answers baked into the ISO/cloud seed. All optional: the installer asks for the
+  # user when USER_PASSWORD is empty, and for the network when WIFI_SSID is empty.
+  # LUKS_PASSWORD makes the "ERASES WHOLE DISK + LUKS" entries unattended.
+  # Media built with them is private: the credentials can be read from it.
   USER_NAME: '{{.USER_NAME | default "devops"}}'
   USER_PASSWORD: '{{.USER_PASSWORD | default ""}}'
+  WIFI_SSID: '{{.WIFI_SSID | default ""}}'
+  WIFI_PASSWORD: '{{.WIFI_PASSWORD | default ""}}'
+  LUKS_PASSWORD: '{{.LUKS_PASSWORD | default ""}}'
+  # SSH public key for authorized_keys: the key itself or the path of a .pub file.
+  SSH_KEY: '{{.SSH_KEY | default ""}}'
   SSH_PORT: '{{.SSH_PORT | default "2222"}}'
-  # 1Password SSH Key item, e.g. "op://Private/ssh". Build tasks read its public
-  # key into authorized_keys (an explicit SSH_PUBKEY env var takes precedence);
+  # 1Password SSH Key item: its ID, or e.g. "op://Private/ssh". Build tasks read its public
+  # key into authorized_keys (SSH_KEY or SSH_PUBKEY takes precedence);
   # test tasks load its private key into a throwaway ssh-agent and use that key,
   # so the private key is never written to disk. See scripts/container-run.sh.
   SSH_KEY_OP_ITEM: '{{.SSH_KEY_OP_ITEM | default ""}}'
@@ -104,13 +111,17 @@ tasks:
       OUTPUT_ISO: '{{.OUTPUT_ISO | default ""}}'
       AUTO_INSTALL: '{{.AUTO_INSTALL | default "0"}}'
     # Always rebuild: Task's fingerprint covers files only, so a change to DISK,
-    # USER_* or DOTFILES_REPO would otherwise reuse a stale ISO.
+    # USER_*, WIFI_*, LUKS_PASSWORD or DOTFILES_REPO would otherwise reuse a stale ISO.
     env:
       # Relative paths land in the repo root (the container's /workspace).
       OUTPUT_ISO: '{{.OUTPUT_ISO}}'
       DISK: "{{.DISK}}"
       USER_NAME: "{{.USER_NAME}}"
       USER_PASSWORD: "{{.USER_PASSWORD}}"
+      WIFI_SSID: "{{.WIFI_SSID}}"
+      WIFI_PASSWORD: "{{.WIFI_PASSWORD}}"
+      LUKS_PASSWORD: "{{.LUKS_PASSWORD}}"
+      SSH_KEY: "{{.SSH_KEY}}"
       DOTFILES_REPO: "{{.ISO_REPO}}"
       AUTO_INSTALL: "{{.AUTO_INSTALL}}"
     cmds:
@@ -191,6 +202,7 @@ tasks:
       DESKTOP: "{{.DESKTOP}}"
       USER_NAME: "{{.USER_NAME}}"
       USER_PASSWORD: "{{.USER_PASSWORD}}"
+      SSH_KEY: "{{.SSH_KEY}}"
       OUTPUT_IMAGE: "{{.OUTPUT_IMAGE}}"
       OUTPUT_SEED: "{{.OUTPUT_SEED}}"
       DOTFILES_REPO: "{{.CLOUD_REPO}}"

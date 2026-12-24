@@ -4,7 +4,7 @@
 #
 # Usage: container-run.sh [--host] [--pubkey] [--agent] [command...]
 #   --host    run on the host (test VMs use the desktop display directly)
-#   --pubkey  export SSH_PUBKEY from 1Password item $SSH_KEY_OP_ITEM
+#   --pubkey  export SSH_PUBKEY from $SSH_KEY or 1Password item $SSH_KEY_OP_ITEM
 #   --agent   load $SSH_KEY_OP_ITEM's private key into a throwaway ssh-agent
 #             that is forwarded into the container and killed on exit
 set -euo pipefail
@@ -27,7 +27,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if (( want_pubkey )); then
-  export_op_ssh_pubkey
+  export_ssh_pubkey
 fi
 if (( want_agent )); then
   trap stop_op_ssh_agent EXIT

@@ -90,7 +90,7 @@ create_seed_iso() {
   mkdir -p "$(dirname "$OUTPUT_SEED")"
 
   ssh_pubkey="$(resolve_ssh_pubkey)"
-  [[ -n "$ssh_pubkey" ]] || { echo "ERROR: No SSH public key found (checked ~/.ssh/ and 1Password agent)"; exit 1; }
+  [[ -n "$ssh_pubkey" ]] || { echo "ERROR: No SSH public key found in ~/.ssh or an SSH agent; set SSH_KEY to a public key or its path"; exit 1; }
 
   render_cloud_init_user_data "$SEED_TEMPLATE" "$user_data" "$USER_NAME" "$USER_PASSWORD" "$ssh_pubkey" \
     "${DOTFILES_REPO:-}" "$DESKTOP" "$UPGRADE_SUITE"

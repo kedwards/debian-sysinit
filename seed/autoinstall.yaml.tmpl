@@ -1,10 +1,11 @@
 # Ubuntu autoinstall (Subiquity), the counterpart of preseed.cfg.tmpl. One NoCloud seed per
 # boot menu entry is rendered by scripts/build-ubuntu.sh into /sysinit/<net>-<part>/user-data on the ISO:
 #   @@INTERACTIVE@@  screens still shown: identity (when USER_PASSWORD is unset),
-#                    network (Wi-Fi), storage (LUKS passphrase, manual)
+#                    network (Wi-Fi without WIFI_SSID), storage (manual, LUKS without LUKS_PASSWORD)
 #   @@IDENTITY@@     full identity section when USER_PASSWORD is set, omitted otherwise
-#   @@NETWORK@@      wired DHCP, omitted for Wi-Fi (the network screen asks)
-#   @@STORAGE@@      whole disk (LVM), a default for the manual screen, omitted for LUKS
+#   @@NETWORK@@      wired DHCP or the baked-in Wi-Fi, omitted when the network screen asks
+#   @@EARLY_COMMANDS@@ joins the baked-in Wi-Fi (seed/ubuntu-wifi-connect.py), omitted otherwise
+#   @@STORAGE@@      whole disk (LVM), a default for the manual screen, omitted when LUKS asks
 #   @@ROOT_LV_FILL@@ optional late-command to grow an interactive LVM root to fill the disk
 #   @@SSH_PUB_KEY@@, @@DESKTOP@@, @@WORK@@, @@PLYMOUTH_THEME@@
 autoinstall:
@@ -22,6 +23,7 @@ autoinstall:
         - uri: http://archive.ubuntu.com/ubuntu
           arches: [amd64]
     fallback: abort
+  @@EARLY_COMMANDS@@
   @@NETWORK@@
   @@STORAGE@@
   @@IDENTITY@@
@@ -85,6 +87,7 @@ autoinstall:
       used |= {d.get("link") for d in (net.get("vlans") or {}).values()}
       for kind in ("ethernets", "wifis"):
           for name, dev in (net.get(kind) or {}).items():
+              dev.pop("critical", None)  # installer-only, like the wired setting above
               if name not in used and not {"dhcp4", "dhcp6", "addresses"} & dev.keys():
                   dev["dhcp4"] = True
       with open(path, "w") as f:

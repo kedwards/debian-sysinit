@@ -21,12 +21,47 @@ export_container_mounts() {
   fi
 }
 
-# Export SSH_PUBKEY from the "public key" field of 1Password item
-# $SSH_KEY_OP_ITEM (e.g. op://Private/ssh). An existing SSH_PUBKEY wins; with
-# neither set, the container falls back to resolve_ssh_pubkey.
-export_op_ssh_pubkey() {
-  [[ -z "${SSH_PUBKEY:-}" && -n "${SSH_KEY_OP_ITEM:-}" ]] || return 0
-  SSH_PUBKEY="$(op read "${SSH_KEY_OP_ITEM}/public key")" ||
+# Print the public key for an SSH_KEY value: the key itself, or the path of a public
+# key file (a private key's path means the .pub next to it).
+read_ssh_key_input() {
+  local value="${1/#\~\//$HOME/}"
+  if [[ "$value" != *$'\n'* && -f "$value" ]]; then
+    [[ "$value" == *.pub || ! -f "$value.pub" ]] || value="$value.pub"
+    value="$(<"$value")"
+  fi
+  # Never print the value: it could be a private key.
+  if [[ "$value" == *$'\n'* || ! "$value" =~ $SSH_PUBKEY_PATTERN ]]; then
+    echo "ERROR: SSH_KEY must be one SSH public key, or the path of a public key file" >&2
+    return 1
+  fi
+  printf '%s\n' "$value"
+}
+SSH_PUBKEY_PATTERN='^(ssh-|ecdsa-|sk-)[^ ]+ +AAAA'
+
+# Turn SSH_KEY_OP_ITEM into the op://<vault>/<item> form `op read` needs. An item's ID
+# or name on its own is looked up; op:// references pass through.
+resolve_op_item() {
+  local item="$SSH_KEY_OP_ITEM"
+  [[ "$item" != op://* ]] || { printf '%s\n' "${item%/}"; return; }
+  op item get "$item" --format json |
+    python3 -c 'import json, sys; d = json.load(sys.stdin); print("op://" + d["vault"]["id"] + "/" + d["id"])' 2>/dev/null ||
+    { echo "ERROR: 1Password item '$item' not found; is op signed in? Try: eval \"\$(op signin)\"" >&2; return 1; }
+}
+
+# Export SSH_PUBKEY from SSH_KEY, or else from the "public key" field of 1Password
+# item $SSH_KEY_OP_ITEM (an item ID, or e.g. op://Private/ssh). An existing SSH_PUBKEY wins; with
+# none set, the container falls back to resolve_ssh_pubkey.
+export_ssh_pubkey() {
+  [[ -z "${SSH_PUBKEY:-}" ]] || return 0
+  if [[ -n "${SSH_KEY:-}" ]]; then
+    SSH_PUBKEY="$(read_ssh_key_input "$SSH_KEY")" || return 1
+    export SSH_PUBKEY
+    return
+  fi
+  [[ -n "${SSH_KEY_OP_ITEM:-}" ]] || return 0
+  local item
+  item="$(resolve_op_item)" || return 1
+  SSH_PUBKEY="$(op read "$item/public key")" ||
     { echo "ERROR: op read failed for ${SSH_KEY_OP_ITEM}/public key" >&2; return 1; }
   export SSH_PUBKEY
 }
@@ -36,11 +71,13 @@ export_op_ssh_pubkey() {
 # touches disk. Pair with stop_op_ssh_agent in an EXIT trap.
 start_op_ssh_agent() {
   [[ -n "${SSH_KEY_OP_ITEM:-}" ]] || return 0
+  local item
+  item="$(resolve_op_item)" || return 1
   OP_SSH_AGENT_DIR="$(mktemp -d)"
   local agent_env
   agent_env="$(ssh-agent -s -a "$OP_SSH_AGENT_DIR/agent.sock")"
   eval "$agent_env" >/dev/null
-  op read "${SSH_KEY_OP_ITEM}/private key?ssh-format=openssh" | ssh-add -q - ||
+  op read "$item/private key?ssh-format=openssh" | ssh-add -q - ||
     { echo "ERROR: failed to load ${SSH_KEY_OP_ITEM} private key into ssh-agent" >&2; return 1; }
   # This agent holds exactly the item's key, so test scripts should prefer it
   # over key files in ~/.ssh (see setup_ssh_test_auth).
@@ -94,11 +131,70 @@ configure_install_inputs() {
     hyprland|i3|none) ;;
     *) echo "ERROR: DESKTOP must be hyprland, i3 or none" >&2; return 1 ;;
   esac
+  check_wifi_inputs && check_luks_input
+}
+
+# The passphrase is typed at every boot, before any keyboard layout but US is certain, and
+# d-i trims surrounding spaces.
+check_luks_input() {
+  LUKS_PASSWORD="${LUKS_PASSWORD:-}"
+  local LC_ALL=C
+  [[ "$LUKS_PASSWORD" != *[!\ -~]* && "$LUKS_PASSWORD" != " "* && "$LUKS_PASSWORD" != *" " ]] ||
+    { echo "ERROR: LUKS_PASSWORD must be printable ASCII without leading or trailing spaces" >&2; return 1; }
+}
+
+# WIFI_SSID and WIFI_PASSWORD go together; the limits are WPA's.
+check_wifi_inputs() {
+  WIFI_SSID="${WIFI_SSID:-}"
+  WIFI_PASSWORD="${WIFI_PASSWORD:-}"
+  [[ -n "$WIFI_SSID$WIFI_PASSWORD" ]] || return 0
+  [[ -n "$WIFI_SSID" && -n "$WIFI_PASSWORD" ]] ||
+    { echo "ERROR: set both WIFI_SSID and WIFI_PASSWORD, or neither" >&2; return 1; }
+  [[ "$WIFI_SSID$WIFI_PASSWORD" != *$'\n'* ]] ||
+    { echo "ERROR: WIFI_SSID and WIFI_PASSWORD must be single lines" >&2; return 1; }
+  (( ${#WIFI_PASSWORD} >= 8 && ${#WIFI_PASSWORD} <= 63 )) ||
+    { echo "ERROR: WIFI_PASSWORD must be 8 to 63 characters" >&2; return 1; }
+}
+
+# Say which answers the ISO carries, so a missing one shows at build time rather
+# than as an unexpected installer prompt.
+print_baked_inputs() {
+  local ssh_pubkey="$1"
+  echo "Answers on this ISO:"
+  if [[ -n "$USER_PASSWORD" ]]; then
+    echo "  user:    $USER_NAME, with password"
+  else
+    echo "  user:    none, the installer asks (USER_NAME is only used together with USER_PASSWORD)"
+  fi
+  if [[ -n "${WIFI_SSID:-}" ]]; then
+    echo "  WiFi:    $WIFI_SSID, with password"
+  else
+    echo "  WiFi:    none, the WiFi entries ask (set WIFI_SSID and WIFI_PASSWORD)"
+  fi
+  if [[ -n "${LUKS_PASSWORD:-}" ]]; then
+    echo "  LUKS:    with passphrase, on the LUKS entries"
+  else
+    echo "  LUKS:    none (set LUKS_PASSWORD)"
+  fi
+  echo "  SSH key: ${ssh_pubkey%% *} ...${ssh_pubkey: -24}"
+  if [[ -n "$USER_PASSWORD${WIFI_SSID:-}${LUKS_PASSWORD:-}" ]]; then
+    echo "  Credentials are readable from this ISO: keep it private."
+  fi
+}
+
+# First public key an agent offers. With no keys, `ssh-add -L` prints a message on
+# stdout, which must not be taken for a key.
+agent_pubkey() {
+  SSH_AUTH_SOCK="$1" ssh-add -L 2>/dev/null | grep -E -m1 "$SSH_PUBKEY_PATTERN" || true
 }
 
 resolve_ssh_pubkey() {
   local ssh_pubkey="${SSH_PUBKEY:-}"
 
+  if [[ -z "$ssh_pubkey" && -n "${SSH_KEY:-}" ]]; then
+    read_ssh_key_input "$SSH_KEY"
+    return
+  fi
   if [[ -z "$ssh_pubkey" ]]; then
     local keyfile
     for keyfile in ~/.ssh/id_ed25519.pub ~/.ssh/id_rsa.pub ~/.ssh/id_ecdsa.pub; do
@@ -106,11 +202,11 @@ resolve_ssh_pubkey() {
     done
   fi
   if [[ -z "$ssh_pubkey" && -n "${SSH_AUTH_SOCK:-}" && -S "${SSH_AUTH_SOCK}" ]]; then
-    ssh_pubkey="$(ssh-add -L 2>/dev/null | head -1)"
+    ssh_pubkey="$(agent_pubkey "$SSH_AUTH_SOCK")"
   fi
 
   if [[ -z "$ssh_pubkey" && -S "${HOME}/.1password/agent.sock" ]]; then
-    ssh_pubkey="$(SSH_AUTH_SOCK="${HOME}/.1password/agent.sock" ssh-add -L 2>/dev/null | head -1)"
+    ssh_pubkey="$(agent_pubkey "${HOME}/.1password/agent.sock")"
   fi
 
   printf '%s\n' "$ssh_pubkey"
@@ -248,8 +344,6 @@ PY
         -e "s|@@SSH_PUBKEY@@|$ssh_pubkey|g" \
         -e "s|@@LOCK_PASSWD@@|$lock_passwd|g" \
         -e "s|@@USER_PASSWORD_HASH_LINE@@|$passwd_line|g" \
-        -e "s|@@USER_PASSWORD@@|$user_password|g" \
-        -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
         -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
         -e "s|@@DESKTOP@@|$desktop|g" \
         -e "s|@@WORK@@|${WORK:-false}|g" \
@@ -459,16 +553,17 @@ _render_preseed_variant() {
 #
 # Network:
 #   wired  DHCP over ethernet, fully unattended
-#   wifi   interactive: prompts for interface/SSID/passphrase. Credentials are
-#          never baked into the ISO, where they would be readable in plain text.
+#   wifi   interactive: prompts for interface/SSID/passphrase, unless WIFI_SSID and
+#          WIFI_PASSWORD are set, which stores them in plain text on the ISO
 #
 # Partitioning:
 #   disk    LVM on the whole disk, erasing it (unattended)
+#   disk-luks  the same, encrypted with LUKS_PASSWORD; only rendered when that is set
 #   manual  the installer's partitioning screen (interactive)
 #
 # User:
 #   USER_PASSWORD empty (default) -> d-i asks for full name, username and password
-#   USER_PASSWORD set             -> fully unattended, for automated test media
+#   USER_PASSWORD set             -> USER_NAME and USER_PASSWORD are pre-answered
 #
 # d-i's netcfg only speaks WPA2-PSK — it cannot negotiate WPA3 or
 # WPA3-transition (PMF) and fails with "the exchange of keys and association
@@ -487,11 +582,21 @@ render_preseed_variants() {
   } > "$wired_net"
 
   # WiFi — un-preseeded interface/SSID/passphrase make d-i prompt for them
-  # (boot priority=high surfaces only those).
+  # (boot priority=high surfaces only those). WIFI_SSID/WIFI_PASSWORD answer them.
   local wifi_net="$work_dir/net-wifi.cfg"
   {
     printf 'd-i netcfg/get_hostname string debian\n'
     printf 'd-i netcfg/get_domain string local\n'
+    if [[ -n "${WIFI_SSID:-}" ]]; then
+      printf 'd-i netcfg/choose_interface select auto\n'
+      printf 'd-i netcfg/disable_dhcp boolean false\n'
+      # netcfg first asks this scan-list question (no default); only "manual" makes it read wireless_essid.
+      printf 'd-i netcfg/wireless_show_essids select manual\n'
+      printf 'd-i netcfg/wireless_essid string %s\n' "$WIFI_SSID"
+      printf 'd-i netcfg/wireless_essid_again string %s\n' "$WIFI_SSID"
+      printf 'd-i netcfg/wireless_security_type select wpa\n'
+      printf 'd-i netcfg/wireless_wpa string %s\n' "$WIFI_PASSWORD"
+    fi
   } > "$wifi_net"
 
   local part_disk="$work_dir/part-disk.cfg"
@@ -511,6 +616,21 @@ render_preseed_variants() {
     printf 'd-i grub-installer/only_debian boolean true\n'
     printf 'd-i grub-installer/bootdev string %s\n' "$disk"
   } > "$part_disk"
+
+  local parts=(disk manual)
+  if [[ -n "${LUKS_PASSWORD:-}" ]]; then
+    parts+=(disk-luks)
+    {
+      sed 's|^\(d-i partman-auto/method string\) lvm$|\1 crypto|' "$part_disk"
+      printf 'd-i partman-crypto/passphrase password %s\n' "$LUKS_PASSWORD"
+      printf 'd-i partman-crypto/passphrase-again password %s\n' "$LUKS_PASSWORD"
+      printf 'd-i partman-crypto/weak_passphrase boolean true\n'
+      printf 'd-i partman-crypto/confirm boolean true\n'
+      printf 'd-i partman-crypto/confirm_nooverwrite boolean true\n'
+      # Overwriting the whole disk with random data first can take hours.
+      printf 'd-i partman-auto-crypto/erase_disks boolean false\n'
+    } > "$work_dir/part-disk-luks.cfg"
+  fi
 
   local part_manual="$work_dir/part-manual.cfg"
   {
@@ -534,7 +654,7 @@ render_preseed_variants() {
 
   local net part
   for net in wired wifi; do
-    for part in disk manual; do
+    for part in "${parts[@]}"; do
       _render_preseed_variant "$template" "$work_dir/net-$net.cfg" "$work_dir/part-$part.cfg" \
         "$work_dir/preseed-$net-$part.cfg" "$disk" "$user_snippet" "$ssh_pub_key"
     done

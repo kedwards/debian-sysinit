@@ -11,7 +11,7 @@ DISTRO="${DISTRO:-ubuntu}"
 configure_install_inputs
 
 USER_NAME="${USER_NAME:-devops}"
-# Optional: set for unattended test media. Unset by default so no password is on the ISO.
+# Optional: bakes the user into the ISO. When unset the installer asks for the user info.
 USER_PASSWORD="${USER_PASSWORD:-}"
 DISK="${DISK:-/dev/nvme0n1}"
 UBUNTU_RELEASE="${UBUNTU_RELEASE:-26.04}"
@@ -64,22 +64,25 @@ render_autoinstall_variants() {
   echo "Rendering autoinstall variants ..."
   local ssh_pub_key password_hash=""
   ssh_pub_key="$(resolve_ssh_pubkey)"
-  [[ -n "$ssh_pub_key" ]] || { echo "ERROR: No SSH public key found (checked ~/.ssh/ and 1Password agent)"; exit 1; }
+  [[ -n "$ssh_pub_key" ]] || { echo "ERROR: No SSH public key found in ~/.ssh or an SSH agent; set SSH_KEY to a public key or its path"; exit 1; }
+  print_baked_inputs "$ssh_pub_key"
   [[ -z "$USER_PASSWORD" ]] || password_hash="$(openssl passwd -6 "$USER_PASSWORD")"
 
   mkdir -p "$WORK_DIR/sysinit"
   # Values go in as JSON, which YAML reads as flow style: no quoting or escaping
-  # problems with keys or the password hash.
+  # problems with WiFi passphrases, keys or the password hash.
   TEMPLATE="$TEMPLATE" OUT_DIR="$WORK_DIR/sysinit" DISK="$DISK" USER_NAME="$USER_NAME" \
     PASSWORD_HASH="$password_hash" SSH_PUB_KEY="$ssh_pub_key" \
-    DESKTOP="$DESKTOP" WORK="$WORK" PLYMOUTH_THEME="$PLYMOUTH_THEME" python3 -I - <<'PY'
+    DESKTOP="$DESKTOP" WORK="$WORK" PLYMOUTH_THEME="$PLYMOUTH_THEME" \
+    WIFI_SSID="${WIFI_SSID:-}" WIFI_PASSWORD="${WIFI_PASSWORD:-}" \
+    LUKS_PASSWORD="${LUKS_PASSWORD:-}" python3 -I - <<'PY'
 import json, os
 
 e = os.environ
 tmpl = open(e["TEMPLATE"]).read()
 # Guided encrypted LVM in the storage screen defaults to a 100 GiB scaled root LV,
-# so grow the root LV to fill the VG after install. No passphrase is ever baked into
-# the ISO: the storage screen prompts for it at install time.
+# so grow the root LV to fill the VG after install. Not needed with LUKS_PASSWORD, which
+# skips that screen and uses the same full-size layout as the unencrypted entry.
 root_lv_fill = """    - |
       set -eu
       curtin in-target -- bash -c '
@@ -96,6 +99,8 @@ storage = {
     "disk": {"layout": {"name": "lvm", "sizing-policy": "all", "match": {"path": e["DISK"]}}},
     "manual": {"layout": {"name": "direct"}},  # the default shown on the storage screen
 }
+if e["LUKS_PASSWORD"]:
+    storage["disk-luks"] = {"layout": {**storage["disk"]["layout"], "password": e["LUKS_PASSWORD"]}}
 # No password hash means the identity section must be omitted and the identity
 # screen shown; Subiquity requires a complete identity section when present.
 identity = {
@@ -108,13 +113,20 @@ wired_net = {
     "version": 2,
     "ethernets": {"wired": {"match": {"name": "e*"}, "dhcp4": True, "critical": True}},
 }
-for net in ("wired", "wifi"):
+# "wifi" is a placeholder: seed/ubuntu-wifi-connect.py renames it to the real interface.
+wifi_net = {
+    "version": 2,
+    "ethernets": {"wired": {"match": {"name": "e*"}, "dhcp4": True, "optional": True}},
+    "wifis": {"wifi": {"dhcp4": True, "critical": True,
+                       "access-points": {e["WIFI_SSID"]: {"password": e["WIFI_PASSWORD"]}}}},
+} if e["WIFI_SSID"] else None
+networks = {"wired": wired_net, "wifi": wifi_net}
+for net, network in networks.items():
     for part in ("disk", "disk-luks", "manual"):
-        # WiFi always uses the network screen: credentials never go on the ISO.
         interactive = []
-        if net == "wifi":
+        if network is None:
             interactive.append("network")
-        if part in ("disk-luks", "manual"):
+        if part == "manual" or part not in storage:
             interactive.append("storage")
         if identity is None:
             interactive.append("identity")
@@ -122,16 +134,21 @@ for net in ("wired", "wifi"):
         out = out.replace("@@INTERACTIVE@@", json.dumps(interactive))
         identity_line = "identity: " + json.dumps(identity) if identity else ""
         out = out.replace("  @@IDENTITY@@\n", f"  {identity_line}\n" if identity_line else "")
-        net_line = "network: " + json.dumps(wired_net) if net == "wired" else ""
-        out = out.replace("  @@NETWORK@@\n", f"  {net_line}\n" if net_line else "")
-        storage_line = "storage: " + json.dumps(storage[part]) if part in storage else ""
-        out = out.replace("  @@STORAGE@@\n", f"  {storage_line}\n" if storage_line else "")
-        out = out.replace("  @@ROOT_LV_FILL@@\n", root_lv_fill if part == "disk-luks" else "")
+        out = out.replace(
+            "  @@EARLY_COMMANDS@@\n",
+            "  early-commands: [/usr/bin/python3 /cdrom/sysinit/ubuntu-wifi-connect.py]\n"
+            if net == "wifi" and network else "")
+        out = out.replace("  @@ROOT_LV_FILL@@\n", root_lv_fill if part not in storage else "")
         out = out.replace("@@SSH_PUB_KEY@@", json.dumps(e["SSH_PUB_KEY"]))
         out = out.replace("@@DESKTOP@@", e["DESKTOP"])
         out = out.replace("@@WORK@@", e["WORK"])
         out = out.replace("@@PLYMOUTH_THEME@@", e["PLYMOUTH_THEME"])
-        assert "@@" not in out.split("autoinstall:", 1)[1], "unrendered placeholder"
+        # Sections with passphrases go in after the check: those may contain anything.
+        before, after = out.split("  @@NETWORK@@\n  @@STORAGE@@\n")
+        assert "@@" not in before.split("autoinstall:", 1)[1] + after, "unrendered placeholder"
+        sections = {"network": network, "storage": storage.get(part)}
+        out = before + "".join(
+            f"  {key}: {json.dumps(value)}\n" for key, value in sections.items() if value) + after
         # NoCloud seed per entry: cloud-init needs the #cloud-config header and a meta-data file.
         d = f'{e["OUT_DIR"]}/{net}-{part}'
         os.makedirs(d)
@@ -140,9 +157,10 @@ for net in ("wired", "wifi"):
         open(f"{d}/meta-data", "w").close()
 PY
   render_iso_seed_files "$SEED_DIR" "$WORK_DIR/sysinit" "${DOTFILES_REPO:-}"
+  cp "$SEED_DIR/ubuntu-wifi-connect.py" "$WORK_DIR/sysinit/"
 }
 
-# Same selected-desktop choices as Debian, plus an interactive LUKS whole-disk entry.
+# Same selected-desktop choices as Debian, plus a LUKS whole-disk entry even without LUKS_PASSWORD.
 # Ubuntu boots GRUB for BIOS and UEFI.
 configure_grub() {
   echo "Configuring GRUB ..."
@@ -157,6 +175,8 @@ configure_grub() {
 
   write_grub_theme "$SEED_DIR" "$WORK_DIR/grub-theme"
 
+  local wifi_label="WiFi"
+  [[ -z "${WIFI_SSID:-}" ]] || wifi_label="WiFi, baked-in network"
   local grub_cfg
   grub_cfg="$(grub_cfg_header '$prefix/sysinit/theme.txt')"$'\n'
 
@@ -175,7 +195,7 @@ configure_grub() {
     for net in wired wifi; do
       case "$net" in
         wired) net_label="Ethernet" ;;
-        wifi) net_label="WiFi" ;;
+        wifi) net_label="$wifi_label" ;;
       esac
       # NoCloud seed on the ISO (`\;` is GRUB's escape for the `;`); `autoinstall` skips the
       # "continue with autoinstall?" confirmation.

@@ -10,7 +10,7 @@ configure_install_inputs
 
 # Default user
 USER_NAME="${USER_NAME:-devops}"
-# Optional: set for unattended test media. Unset by default so no password is on the ISO.
+# Optional: bakes the user into the ISO. When unset the installer asks for the user info.
 USER_PASSWORD="${USER_PASSWORD:-}"
 
 # Target disk for the whole-disk entry
@@ -153,14 +153,18 @@ print(offset)
 #
 # preseed/file=/preseed-<net>-<part>.cfg points to the file inside the initrd.
 # Wired whole-disk boots with auto=true + priority=critical: d-i asks only the
-# user questions (critical), or nothing when USER_PASSWORD is set. Variants that need input (manual partitioning or WiFi) drop
-# auto=true/quiet and use priority=high so d-i asks
-# only the un-preseeded questions and the rest stays unattended.
+# user questions (critical), or nothing when USER_PASSWORD is set; so does WiFi
+# whole-disk when WIFI_SSID is set. Variants that need other input (manual
+# partitioning, or WiFi without WIFI_SSID) drop auto=true/quiet and use
+# priority=high so d-i asks only the un-preseeded questions.
 #
 # The first entry (Ethernet, whole disk) is the VM test's unattended default.
 # ---------------------------------------------------------------------------
 configure_bootloaders() {
   echo "Configuring bootloaders ..."
+
+  local wifi_label="WiFi"
+  [[ -z "${WIFI_SSID:-}" ]] || wifi_label="WiFi, baked-in network"
 
   write_grub_theme "$SEED_DIR" "$ISO_EXTRACT/boot/grub/sysinit"
 
@@ -193,19 +197,23 @@ configure_bootloaders() {
     i3)       desktop_label="i3" ;;
     none)     desktop_label="Headless" ;;
   esac
-  for part in disk manual; do
+  local parts=(disk manual)
+  [[ -z "${LUKS_PASSWORD:-}" ]] || parts=(disk disk-luks manual)
+  for part in "${parts[@]}"; do
     case "$part" in
       disk)   part_label="ERASES WHOLE DISK" ;;
+      disk-luks) part_label="ERASES WHOLE DISK + LUKS" ;;
       manual) part_label="choose partitions" ;;
     esac
     for net in wired wifi; do
       case "$net" in
         wired) net_label="Ethernet" ;;
-        wifi)  net_label="WiFi" ;;
+        wifi)  net_label="$wifi_label" ;;
       esac
 
       unattended=1
-      [[ "$part" == manual || "$net" == wifi ]] && unattended=0
+      [[ "$part" == manual ]] && unattended=0
+      [[ "$net" == wifi && -z "${WIFI_SSID:-}" ]] && unattended=0
       if (( unattended )); then
         params="auto=true priority=critical preseed/file=/preseed-$net-$part.cfg quiet"
       else
@@ -297,7 +305,8 @@ preflight_checks
 download_and_verify_iso
 
 SSH_PUB_KEY="$(resolve_ssh_pubkey)"
-[[ -z "$SSH_PUB_KEY" ]] && { echo "ERROR: No SSH public key found (checked ~/.ssh/ and 1Password agent)"; exit 1; }
+[[ -z "$SSH_PUB_KEY" ]] && { echo "ERROR: No SSH public key found in ~/.ssh or an SSH agent; set SSH_KEY to a public key or its path"; exit 1; }
+print_baked_inputs "$SSH_PUB_KEY"
 
 extract_iso
 create_preseed_config

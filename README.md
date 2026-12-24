@@ -23,6 +23,7 @@ Chezmoi owns the desktop configuration; this repository builds the base install 
 - `seed/autoinstall.yaml.tmpl` — the Ubuntu autoinstall template, the counterpart of the preseed
 - `seed/user-data` — cloud-init template for the cloud-image flow
 - `seed/sysinit-bootstrap.service`, `seed/resolved-fallback-dns.conf` — first-boot unit and DNS fallback
+- `seed/ubuntu-wifi-connect.py` — joins the baked-in WiFi network at the start of an Ubuntu install
 - `seed/bootstrap.sh` — base bootstrap for Debian and Ubuntu (packages, Docker, AWS SSM plugin, mise,
   chezmoi in `/usr/local/bin`; with `DOTFILES_REPO` set it also applies the dotfiles and reboots).
   The ISOs copy it into the installed system and the cloud image gets it through `user-data`; it runs on
@@ -52,23 +53,21 @@ Each ISO is built for one `DESKTOP`: `hyprland`, `i3` or `none` (base system onl
 The default is Hyprland on Debian Testing and Ubuntu 26.10+, and i3 on Ubuntu 26.04.
 Hyprland is rejected on Ubuntu releases older than 26.10.
 
-BIOS and UEFI menus each offer four choices for Debian and six for Ubuntu (the extra
-encrypted whole-disk pair) for that desktop:
+BIOS and UEFI menus each offer these choices for that desktop. Debian has the LUKS pair only when
+`LUKS_PASSWORD` is set:
 
 - **ERASES WHOLE DISK (Ethernet)** — LVM installation to `DISK`; asks only for your user info
   (nothing at all when `USER_PASSWORD` is set).
-- **ERASES WHOLE DISK (WiFi)** — the same layout, with network prompts.
-- **ERASES WHOLE DISK + LUKS (Ethernet)** — encrypted whole-disk LVM (Ubuntu ISO only). On the
-  storage screen pick the disk, tick "Encrypt the LVM group with LUKS" and enter a passphrase;
+- **ERASES WHOLE DISK (WiFi)** — the same layout, with network prompts unless `WIFI_SSID` is set.
+- **ERASES WHOLE DISK + LUKS (Ethernet)** — encrypted whole-disk LVM. With `LUKS_PASSWORD`
+  set it installs to `DISK` without asking. Otherwise (Ubuntu only), on the storage screen pick the disk, tick "Encrypt the LVM group with LUKS" and enter a passphrase;
   without that tick the install is not encrypted.
 - **ERASES WHOLE DISK + LUKS (WiFi)** — the same encrypted layout, with network prompts.
 - **choose partitions (Ethernet)** — opens the installer's partitioning screen.
 - **choose partitions (WiFi)** — opens partitioning and network setup.
 
 Partitioning choices (including disk encryption) come from the LUKS and "choose partitions"
-entries, WiFi credentials only from the WiFi network prompts, and the user name and password
-only from the installer's identity/user prompts; no passphrase or password is ever stored on
-the ISO by default. The LUKS entry grows the root LV to fill the encrypted volume group,
+entries. The LUKS passphrase, the user and the WiFi network are asked for at install time unless you [bake them in](#bake-your-answers-into-the-iso). Ubuntu's interactive LUKS entry grows the root LV to fill the encrypted volume group,
 avoiding Ubuntu Server's default 100 GiB scaled root LV.
 
 Hardware ISOs **wait for an explicit selection**; they do not erase a disk after a countdown.
@@ -131,14 +130,16 @@ entries leave disk selection to you.
 
 ### WiFi
 
-For WiFi menu entries the installer prompts for the interface, SSID and WPA passphrase; credentials
-are never embedded in the ISO. Prefer a wired connection (a USB-C dock or phone USB tethering both appear as
+For WiFi menu entries the installer prompts for the interface, SSID and WPA passphrase, unless
+`WIFI_SSID` and `WIFI_PASSWORD` were set at build time; those entries are then labelled
+"WiFi, baked-in network". Prefer a wired connection (a USB-C dock or phone USB tethering both appear as
 ethernet and work with the Ethernet entries). Debian's installer `netcfg` only speaks WPA2-PSK; it cannot
 negotiate WPA3 or WPA3-transition (PMF) and fails with *"the exchange of keys and association with the
 access point failed"*.
 
 Ubuntu uses Subiquity's network screen instead; the Debian `netcfg` limitation does not describe
-Ubuntu's WiFi support. Wireless hardware still needs firmware supported by the chosen upstream ISO.
+Ubuntu's WiFi support. If Ubuntu cannot join the baked-in network within about a minute, it shows
+the network screen instead. Wireless hardware still needs firmware supported by the chosen upstream ISO.
 Debian 13 netinst images include `non-free-firmware`, including Intel wireless firmware.
 
 On Ubuntu's network screen, wait until the WiFi interface shows an IP address before continuing. If
@@ -152,11 +153,11 @@ The custom ISO:
 
 - starts from the current Debian 13 `amd64` netinst image
 - injects the rendered preseed files (one per network x partitioning variant) into the installer initrd
-- rewrites BIOS and UEFI boot entries for the four installation choices
+- rewrites BIOS and UEFI boot entries for the installation choices
 - installs Debian Testing (forky), using either whole-disk LVM or manual partitioning.
   The installer itself remains the stable trixie installer
 - asks for your full name, username and password at install time (no password hash on the ISO;
-  setting `USER_PASSWORD` pre-answers them for unattended test media)
+  setting `USER_PASSWORD` pre-answers them)
 - installs `openssh-server`, `sudo`, `curl`, `git`, `gnupg`, `systemd-resolved`, and `qemu-guest-agent` (no `cloud-init`)
 - injects your SSH public key and enables SSH access
 - copies `bootstrap.sh`, `sysinit-bootstrap.service` and the DNS fallback from `/cdrom/sysinit/` in its `late_command`
@@ -179,7 +180,7 @@ ISO with the same first-boot setup and six installation choices:
   setting is removed before NetworkManager takes over the installed system
 - NetworkManager alone manages the installed system's network; systemd-networkd is disabled
 - asks for your name, username and password on the identity screen (no password hash on the ISO;
-  setting `USER_PASSWORD` pre-answers them for unattended test media), then installs your SSH
+  setting `USER_PASSWORD` pre-answers them), then installs your SSH
   public key, passwordless sudo, desktop/work answers and the same first-boot bootstrap as Debian
 - cloud-init stays installed (Ubuntu's installer uses it) but with its network handling turned off
 
@@ -243,8 +244,18 @@ After being added to the `docker` group, log out and back in, or use `newgrp doc
 
 The build and test scripts try to discover SSH credentials automatically:
 
-- public key: `SSH_PUBKEY`, then `~/.ssh/id_ed25519.pub`, `~/.ssh/id_rsa.pub`, `~/.ssh/id_ecdsa.pub`, then the 1Password SSH agent
+- public key: `SSH_PUBKEY`, then `SSH_KEY`, then `SSH_KEY_OP_ITEM`, then `~/.ssh/id_ed25519.pub`, `~/.ssh/id_rsa.pub`, `~/.ssh/id_ecdsa.pub`,
+  then the first key in your SSH agent or the 1Password SSH agent
 - private key for tests: `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, `~/.ssh/id_ecdsa`, then the 1Password SSH agent
+
+1Password is optional: `SSH_KEY` takes a public key or the path of a `.pub` file and needs neither
+the desktop app nor `op`. To use a key kept in 1Password, sign in and pass the item's ID or `op://` reference; the build only
+reads its public key:
+
+```bash path=null start=null
+eval "$(op signin)"
+SSH_KEY_OP_ITEM=<item id> task iso:build
+```
 
 With `SSH_KEY_OP_ITEM` set, builds use that item's public key and tests use its
 private key from the throwaway agent, even when `~/.ssh` also has keys.
@@ -265,15 +276,37 @@ The first-boot service runs the base bootstrap, then fetches and applies `DOTFIL
 The repository is fetched at provisioning time: local uncommitted dotfiles are not included,
 and changing the remote dotfiles alone does not require rebuilding the installer.
 
-Set `USER_NAME` (default `devops`, used as the cloud-image user and as the ISO user when
-`USER_PASSWORD` is set) and `DISK` appropriately before building hardware media. Leave
-`USER_PASSWORD` unset so the installer asks for your user info; setting it bakes the password
-into the media for unattended installs (used by `iso:test` and `iso:run`).
-To use another repository:
+Set `DISK` appropriately before building hardware media. To use another repository:
 
 ```bash path=null start=null
-task iso:build USER_NAME=kedwards DOTFILES_REPO=you/dotfiles
+task iso:build DOTFILES_REPO=you/dotfiles
 ```
+
+#### Bake your answers into the ISO
+
+By default the installer asks for your user info and, on the WiFi entries, the network. Set any of
+these to skip the matching questions:
+
+```bash path=null start=null
+USER_NAME=alice USER_PASSWORD='secret' \
+WIFI_SSID='my-network' WIFI_PASSWORD='passphrase' \
+LUKS_PASSWORD='disk passphrase' \
+SSH_KEY=~/.ssh/id_ed25519.pub \
+DISK=/dev/nvme0n1 task iso:build DISTRO=ubuntu
+```
+
+- `USER_NAME` and `USER_PASSWORD` go together: without a password the installer asks for both.
+- `WIFI_SSID` and `WIFI_PASSWORD` go together and apply to the WiFi entries only.
+- `LUKS_PASSWORD` applies to the LUKS entries only; the plain "ERASES WHOLE DISK" entries stay
+  unencrypted. You still type it at every boot, including the reboots during setup. Use printable
+  ASCII. The disk is not overwritten with random data first. Change it after installing with
+  `sudo cryptsetup luksChangeKey <partition>` if the ISO may have been seen by others.
+- `SSH_KEY` is a public key or the path of one. Some key is always baked in (see
+  [SSH key handling](#ssh-key-handling)).
+
+With all of them the "ERASES WHOLE DISK" entries ask nothing once selected. The build prints which
+answers the ISO carries. The WiFi password, LUKS passphrase (and on Debian the user password) are stored in plain text,
+Ubuntu's user password as a hash: anyone with the ISO can read them, so keep it private.
 
 Setup runs in the background on first boot, then reboots into the configured system.
 Do not interrupt package installation. The bootstrap attempts to repair an interrupted dpkg run on retry;
@@ -350,12 +383,15 @@ the variables declared at the top of `Taskfile.yml`.
 - `WORK` — chezmoi's work-machine answer, `true` or `false` (default `false`)
 - `PLYMOUTH_THEME` — boot menu art and boot splash: `none` (default), `reach` or `personal`
 - `UBUNTU_RELEASE` — Ubuntu release for the ISO and cloud image, default `26.04`
-- `USER_NAME` — install/bootstrap user name, default `devops`
+- `USER_NAME` — install/bootstrap user name, default `devops`; ISOs use it only with `USER_PASSWORD`
 - `USER_PASSWORD` — optional user password, empty by default: ISO installs prompt for full name,
-  username and password at install time and cloud images create an SSH-key-only user. Set it only
-  for unattended installs (the automated `iso:test`/`iso:run` media default to `devops`); it is
-  written into the ISO seed or cloud `user-data`
-- `SSH_PUBKEY` — explicit public key content to inject
+  username and password at install time and cloud images create an SSH-key-only user. It is
+  written into the ISO seed or cloud `user-data` (`iso:test`/`iso:run` media default to `devops`)
+- `WIFI_SSID`, `WIFI_PASSWORD` — optional WiFi network (WPA, 8–63 characters) for the ISO's WiFi entries
+- `SSH_KEY` — public key to inject, or the path of a public key file
+- `LUKS_PASSWORD` — optional disk passphrase for the ISO's "ERASES WHOLE DISK + LUKS" entries
+- `SSH_KEY_OP_ITEM` — 1Password SSH key item to read the key from instead: its ID, or e.g. `op://Private/ssh`
+- `SSH_PUBKEY` — explicit public key content to inject; wins over the two above
 - `SSH_PORT` — forwarded host SSH port, default `2222`
 - `QEMU_DISPLAY` — test VM display, `gtk` (default) or `none`.
   `iso:run`/`iso:boot` always use GTK; `cloud:run`/`cloud:boot` use GTK with OpenGL
@@ -418,9 +454,8 @@ These artifacts are ignored by git.
 
 - Defaults are for personal testing, not hardened production installs: SSH access and
   passwordless sudo are enabled, and `USER_NAME` defaults to `devops`.
-- Hardware ISOs prompt for the user's password at install time, so the media has no password hash
-  or plaintext password by default. `USER_PASSWORD` only disables that prompt for unattended media.
+- Hardware ISOs prompt for the user and WiFi credentials at install time unless you bake them in.
   Changing `USER_PASSWORD` does not disable passwordless sudo; that policy is set in the
   installer/cloud templates.
-- Treat customized installation media as private when `USER_PASSWORD` is set: Debian preseed
-  passwords and Ubuntu autoinstall user credentials are readable from the ISO.
+- Treat installation media as private when `USER_PASSWORD`, `WIFI_PASSWORD` or `LUKS_PASSWORD` is set: they are
+  readable from the ISO. Ubuntu also keeps a copy of its autoinstall answers in `/var/log/installer/`.

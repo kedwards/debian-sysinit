@@ -30,7 +30,8 @@ def bash(script, **env):
         ["bash", "-eu", "-o", "pipefail", "-c",
          f'source "{ROOT}/scripts/lib/common.sh"\n{script}'],
         env={**os.environ, "DISTRO": "debian", "DESKTOP": "", "WORK": "false",
-             "UBUNTU_RELEASE": "26.04", "AUTO_INSTALL": "0", "PLYMOUTH_THEME": "none", **env},
+             "UBUNTU_RELEASE": "26.04", "AUTO_INSTALL": "0", "PLYMOUTH_THEME": "none",
+             "WIFI_SSID": "", "WIFI_PASSWORD": "", "LUKS_PASSWORD": "", "SSH_KEY": "", **env},
         text=True, capture_output=True,
     )
 
@@ -434,6 +435,9 @@ esac
             {"UBUNTU_RELEASE": "26.04/../../"},
             {"DISTRO": "ubuntu", "DESKTOP": "hyprland"},
             {"AUTO_INSTALL": "yes"},
+            {"WIFI_SSID": "net"}, {"WIFI_PASSWORD": "long enough"},
+            {"WIFI_SSID": "net", "WIFI_PASSWORD": "short"},
+            {"LUKS_PASSWORD": "caf\u00e9"}, {"LUKS_PASSWORD": "trailing "}, {"LUKS_PASSWORD": "a\nb"},
         ]:
             with self.subTest(env=env):
                 result = bash("configure_install_inputs", **env)
@@ -647,6 +651,223 @@ esac
             self.assertEqual(storage("wired-manual"), {"layout": {"name": "direct"}})
             self.assertNotIn("lvextend", seed("wired-manual"))
 
+    def test_debian_wifi_is_answered_only_when_baked_in(self):
+        password = 'pa$ @@W|&"\\z'
+        for ssid in ["", "My 'Net"]:
+            with self.subTest(ssid=ssid), tempfile.TemporaryDirectory() as tmp:
+                result = bash(
+                    f'render_preseed_variants "{ROOT}/preseed.cfg.tmpl" "{tmp}" '
+                    '/dev/vda tester "" "ssh-ed25519 AAAA test"',
+                    WIFI_SSID=ssid, WIFI_PASSWORD=password if ssid else "",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for part in ["disk", "manual"]:
+                    wifi = (Path(tmp) / f"preseed-wifi-{part}.cfg").read_text().splitlines()
+                    self.assertEqual(f"d-i netcfg/wireless_essid string {ssid}" in wifi, bool(ssid))
+                    self.assertEqual(f"d-i netcfg/wireless_wpa string {password}" in wifi, bool(ssid))
+                    wired = (Path(tmp) / f"preseed-wired-{part}.cfg").read_text()
+                    self.assertNotIn("netcfg/wireless", wired)
+
+    def test_debian_wifi_entry_is_unattended_only_when_baked_in(self):
+        for ssid in ["", "net"]:
+            with self.subTest(ssid=ssid), tempfile.TemporaryDirectory() as tmp:
+                for subdir in ["isolinux", "boot/grub"]:
+                    (Path(tmp) / subdir).mkdir(parents=True)
+                result = bash(
+                    function("scripts/build.sh", "configure_bootloaders")
+                    + '\nconfigure_bootloaders',
+                    ISO_EXTRACT=tmp, SEED_DIR=str(ROOT / "seed"), DESKTOP="i3", WIFI_SSID=ssid,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                grub = (Path(tmp) / "boot/grub/grub.cfg").read_text()
+                line = next(l for l in grub.splitlines() if "preseed-wifi-disk.cfg" in l)
+                self.assertEqual("priority=critical" in line, bool(ssid))
+                self.assertEqual("(WiFi, baked-in network)" in grub, bool(ssid))
+                line = next(l for l in grub.splitlines() if "preseed-wifi-manual.cfg" in l)
+                self.assertIn("priority=high", line)
+
+    def test_ubuntu_wifi_is_answered_only_when_baked_in(self):
+        password = 'pa$ @@W|&"\\z'
+        for ssid in ["", "My 'Net"]:
+            with self.subTest(ssid=ssid), tempfile.TemporaryDirectory() as tmp:
+                result = bash(
+                    function("scripts/build-ubuntu.sh", "render_autoinstall_variants")
+                    + '\nrender_autoinstall_variants',
+                    TEMPLATE=str(ROOT / "seed/autoinstall.yaml.tmpl"),
+                    SEED_DIR=str(ROOT / "seed"), WORK_DIR=tmp,
+                    DISK="/dev/vda", USER_NAME="tester", USER_PASSWORD="unused",
+                    SSH_PUBKEY="ssh-ed25519 AAAA test", DESKTOP="i3", WORK="false",
+                    WIFI_SSID=ssid, WIFI_PASSWORD=password if ssid else "",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(password, result.stdout)
+                seeds = Path(tmp) / "sysinit"
+                wifi = (seeds / "wifi-disk/user-data").read_text()
+                interactive = json.loads(re.search(
+                    r"^  interactive-sections: (.+)$", wifi, re.MULTILINE).group(1))
+                self.assertEqual(interactive, [] if ssid else ["network"])
+                network = re.search(r"^  network: (.+)$", wifi, re.MULTILINE)
+                self.assertEqual("  early-commands:" in wifi, bool(ssid))
+                if ssid:
+                    device = json.loads(network.group(1))["wifis"]["wifi"]
+                    # networkd cannot match WiFi by pattern; the early command names the device.
+                    self.assertNotIn("match", device)
+                    self.assertEqual(device["access-points"], {ssid: {"password": password}})
+                    self.assertTrue((seeds / "ubuntu-wifi-connect.py").is_file())
+                else:
+                    self.assertIsNone(network)
+                wired = (seeds / "wired-disk/user-data").read_text()
+                self.assertNotIn("early-commands:", wired)
+                self.assertNotIn("access-points", wired)
+
+    def test_ubuntu_wifi_connects_by_interface_name_or_asks(self):
+        source = (ROOT / "seed/ubuntu-wifi-connect.py").read_text()
+        device = {"dhcp4": True, "access-points": {"net": {"password": "unused-pass"}}}
+        for connected in [True, False]:
+            with self.subTest(connected=connected), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "sys/wlp9s0/phy80211").mkdir(parents=True)
+                (root / "sys/enp1s0").mkdir()
+                autoinstall = root / "autoinstall.yaml"
+                autoinstall.write_text(json.dumps({"autoinstall": {
+                    "interactive-sections": ["storage"],
+                    "network": {"version": 2, "wifis": {"wifi": device}},
+                }}))
+                # JSON stands in for YAML, so the tests need no PyYAML.
+                (root / "yaml.py").write_text(
+                    "import json\nsafe_load = json.loads\n"
+                    "def safe_dump(data, sort_keys): return json.dumps(data)\n"
+                )
+                binary = root / "bin"
+                binary.mkdir()
+                for name, body in {
+                    "apt-get": "exit 0", "netplan": "exit 0",
+                    "ip": "echo default via 192.0.2.1" if connected else "exit 0",
+                }.items():
+                    (binary / name).write_text(f"#!/bin/sh\n{body}\n")
+                    (binary / name).chmod(0o755)
+                script = (
+                    source.replace('"/autoinstall.yaml"', repr(str(autoinstall)))
+                    .replace('"/etc/netplan/60-sysinit-wifi.yaml"', repr(str(root / "wifi.yaml")))
+                    .replace('"/sys/class/net"', repr(str(root / "sys")))
+                    .replace("time.sleep(1)", "pass")
+                )
+                result = subprocess.run(
+                    [sys.executable, "-c", script], text=True, capture_output=True,
+                    env={**os.environ, "PYTHONPATH": tmp, "PATH": f"{binary}:{os.environ['PATH']}"},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                config = json.loads(autoinstall.read_text())["autoinstall"]
+                self.assertEqual((root / "wifi.yaml").exists(), connected)
+                if connected:
+                    self.assertEqual(config["network"]["wifis"], {"wlp9s0": device})
+                    self.assertEqual(config["interactive-sections"], ["storage"])
+                else:
+                    self.assertNotIn("network", config)
+                    self.assertEqual(config["interactive-sections"], ["network", "storage"])
+
+    def test_ssh_key_accepts_a_key_or_a_public_key_file(self):
+        key = "ssh-ed25519 AAAAtest me@host"
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp) / "id"
+            private.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n")
+            lonely = Path(tmp) / "lonely"
+            lonely.write_text(private.read_text())
+            Path(f"{private}.pub").write_text(key + "\n")
+            for value, ok in [
+                (key, True), (f"{private}.pub", True), (str(private), True), ("~/id.pub", True),
+                (str(lonely), False), ("/missing.pub", False), ("not a key", False),
+            ]:
+                # The host wrapper and a directly run build script agree.
+                for script in ['export_ssh_pubkey; printf "%s" "$SSH_PUBKEY"', "resolve_ssh_pubkey"]:
+                    with self.subTest(value=value, script=script):
+                        result = bash(script, SSH_KEY=value, SSH_PUBKEY="", HOME=tmp)
+                        self.assertEqual(result.returncode == 0, ok, result.stderr)
+                        self.assertEqual(result.stdout.strip(), key if ok else "")
+                        self.assertNotIn("secret", result.stderr)
+
+    def test_empty_ssh_agent_is_not_taken_for_a_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = bash(
+                f'eval "$(ssh-agent -s -a "{tmp}/agent")" >/dev/null\n'
+                'resolve_ssh_pubkey\nssh-agent -k >/dev/null',
+                HOME=tmp, SSH_PUBKEY="", SSH_KEY_OP_ITEM="",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "")
+
+    def test_ssh_key_is_read_from_the_1password_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            op = Path(tmp) / "op"
+            op.write_text("""#!/bin/sh
+case "$*" in
+  "read op://Private/ssh/public key"|"read op://vault1/abc123/public key") echo "ssh-ed25519 AAAAop" ;;
+  "item get abc123 --format json") echo '{"id": "abc123", "vault": {"id": "vault1"}}' ;;
+  *) exit 1 ;;
+esac
+""")
+            op.chmod(0o755)
+            for item, ok in [("op://Private/ssh", True), ("abc123", True), ("unknown", False)]:
+                with self.subTest(item=item):
+                    result = bash(
+                        'export_ssh_pubkey; printf "%s" "$SSH_PUBKEY"',
+                        SSH_KEY_OP_ITEM=item, SSH_PUBKEY="",
+                        PATH=f"{tmp}:{os.environ['PATH']}",
+                    )
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    self.assertEqual(result.stdout, "ssh-ed25519 AAAAop" if ok else "")
+
+    def test_debian_luks_entries_exist_only_with_a_passphrase(self):
+        passphrase = 'lu $ @@W|&"\\z'
+        for luks in ["", passphrase]:
+            with self.subTest(luks=luks), tempfile.TemporaryDirectory() as tmp:
+                for subdir in ["isolinux", "boot/grub"]:
+                    (Path(tmp) / subdir).mkdir(parents=True)
+                result = bash(
+                    function("scripts/build.sh", "configure_bootloaders")
+                    + f'\nconfigure_bootloaders\nrender_preseed_variants "{ROOT}/preseed.cfg.tmpl" '
+                    f'"{tmp}" /dev/vda tester pw "ssh-ed25519 AAAA test"',
+                    ISO_EXTRACT=tmp, SEED_DIR=str(ROOT / "seed"), DESKTOP="i3", LUKS_PASSWORD=luks,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                grub = (Path(tmp) / "boot/grub/grub.cfg").read_text()
+                self.assertEqual("ERASES WHOLE DISK + LUKS (Ethernet)" in grub, bool(luks))
+                # Every menu entry's preseed file exists.
+                for name in re.findall(r"preseed/file=/(\S+)", grub):
+                    self.assertTrue((Path(tmp) / name).is_file(), name)
+                plain = (Path(tmp) / "preseed-wired-disk.cfg").read_text()
+                self.assertIn("partman-auto/method string lvm", plain)
+                self.assertNotIn("partman-crypto", plain)
+                if luks:
+                    lines = (Path(tmp) / "preseed-wired-disk-luks.cfg").read_text().splitlines()
+                    self.assertIn("d-i partman-auto/method string crypto", lines)
+                    self.assertNotIn("d-i partman-auto/method string lvm", lines)
+                    self.assertIn(f"d-i partman-crypto/passphrase password {luks}", lines)
+
+    def test_ubuntu_luks_passphrase_makes_the_luks_entry_unattended(self):
+        passphrase = 'lu $ @@W|&"\\z'
+        with tempfile.TemporaryDirectory() as tmp:
+            result = bash(
+                function("scripts/build-ubuntu.sh", "render_autoinstall_variants")
+                + '\nrender_autoinstall_variants',
+                TEMPLATE=str(ROOT / "seed/autoinstall.yaml.tmpl"),
+                SEED_DIR=str(ROOT / "seed"), WORK_DIR=tmp,
+                DISK="/dev/vda", USER_NAME="tester", USER_PASSWORD="unused",
+                SSH_PUBKEY="ssh-ed25519 AAAA test", DESKTOP="i3", WORK="false",
+                LUKS_PASSWORD=passphrase,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(passphrase, result.stdout)
+            seeds = {p.parent.name: p.read_text() for p in Path(tmp).glob("sysinit/*/user-data")}
+            luks = seeds["wired-disk-luks"]
+            self.assertIn("  interactive-sections: []\n", luks)
+            layout = json.loads(re.search(r"^  storage: (.+)$", luks, re.MULTILINE).group(1))["layout"]
+            self.assertEqual(layout, {"name": "lvm", "sizing-policy": "all",
+                                      "match": {"path": "/dev/vda"}, "password": passphrase})
+            self.assertNotIn("lvextend", luks)
+            for name in ["wired-disk", "wired-manual"]:
+                self.assertNotIn(json.dumps(passphrase), seeds[name])
+
     def test_ubuntu_menu_offers_interactive_luks_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = bash(
@@ -691,7 +912,7 @@ configure_grub
                     "member": {},
                 },
                 "bonds": {"bond0": {"interfaces": ["member"], "dhcp4": True}},
-                "wifis": {"wlan0": ap},
+                "wifis": {"wlan0": {**ap, "critical": True}},
             }}))
             (Path(tmp) / "yaml.py").write_text(
                 "from json import load as safe_load, dump as safe_dump\n"
