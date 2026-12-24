@@ -11,7 +11,8 @@ DISTRO="${DISTRO:-ubuntu}"
 configure_install_inputs
 
 USER_NAME="${USER_NAME:-devops}"
-USER_PASSWORD="${USER_PASSWORD:-devops}"
+# Optional: set for unattended test media. Unset by default so no password is on the ISO.
+USER_PASSWORD="${USER_PASSWORD:-}"
 DISK="${DISK:-/dev/nvme0n1}"
 UBUNTU_RELEASE="${UBUNTU_RELEASE:-26.04}"
 BASE_URL="https://releases.ubuntu.com/$UBUNTU_RELEASE"
@@ -61,10 +62,10 @@ download_and_verify_iso() {
 # One NoCloud autoinstall seed per network x partitioning entry, like render_preseed_variants.
 render_autoinstall_variants() {
   echo "Rendering autoinstall variants ..."
-  local ssh_pub_key password_hash
+  local ssh_pub_key password_hash=""
   ssh_pub_key="$(resolve_ssh_pubkey)"
   [[ -n "$ssh_pub_key" ]] || { echo "ERROR: No SSH public key found (checked ~/.ssh/ and 1Password agent)"; exit 1; }
-  password_hash="$(openssl passwd -6 "$USER_PASSWORD")"
+  [[ -z "$USER_PASSWORD" ]] || password_hash="$(openssl passwd -6 "$USER_PASSWORD")"
 
   mkdir -p "$WORK_DIR/sysinit"
   # Values go in as JSON, which YAML reads as flow style: no quoting or escaping
@@ -76,31 +77,57 @@ import json, os
 
 e = os.environ
 tmpl = open(e["TEMPLATE"]).read()
-disk = e["DISK"]
+# Guided encrypted LVM in the storage screen defaults to a 100 GiB scaled root LV,
+# so grow the root LV to fill the VG after install. No passphrase is ever baked into
+# the ISO: the storage screen prompts for it at install time.
+root_lv_fill = """    - |
+      set -eu
+      curtin in-target -- bash -c '
+        set -eu
+        root_dev="$(findmnt -no SOURCE /)"
+        vg="$(lvs --noheadings -o vg_name "$root_dev" 2>/dev/null | tr -d " ")" || exit 0
+        [ -n "$vg" ] || exit 0
+        if [ "$(vgs --noheadings -o vg_free_count "$vg" | tr -d " ")" -gt 0 ]; then
+          lvextend -r -l +100%FREE "$root_dev"
+        fi
+      '
+"""
 storage = {
-    "disk": {"layout": {"name": "lvm", "sizing-policy": "all", "match": {"path": disk}}},
+    "disk": {"layout": {"name": "lvm", "sizing-policy": "all", "match": {"path": e["DISK"]}}},
     "manual": {"layout": {"name": "direct"}},  # the default shown on the storage screen
 }
+# No password hash means the identity section must be omitted and the identity
+# screen shown; Subiquity requires a complete identity section when present.
+identity = {
+    "hostname": "ubuntu",
+    "realname": e["USER_NAME"],
+    "username": e["USER_NAME"],
+    "password": e["PASSWORD_HASH"],
+} if e["PASSWORD_HASH"] else None
 wired_net = {
     "version": 2,
     "ethernets": {"wired": {"match": {"name": "e*"}, "dhcp4": True, "critical": True}},
 }
 for net in ("wired", "wifi"):
-    for part in ("disk", "manual"):
+    for part in ("disk", "disk-luks", "manual"):
         # WiFi always uses the network screen: credentials never go on the ISO.
         interactive = []
         if net == "wifi":
             interactive.append("network")
-        if part == "manual":
+        if part in ("disk-luks", "manual"):
             interactive.append("storage")
+        if identity is None:
+            interactive.append("identity")
         out = tmpl
         out = out.replace("@@INTERACTIVE@@", json.dumps(interactive))
+        identity_line = "identity: " + json.dumps(identity) if identity else ""
+        out = out.replace("  @@IDENTITY@@\n", f"  {identity_line}\n" if identity_line else "")
         net_line = "network: " + json.dumps(wired_net) if net == "wired" else ""
         out = out.replace("  @@NETWORK@@\n", f"  {net_line}\n" if net_line else "")
-        out = out.replace("@@STORAGE@@", "storage: " + json.dumps(storage[part]))
-        out = out.replace("@@PASSWORD_HASH@@", json.dumps(e["PASSWORD_HASH"]))
+        storage_line = "storage: " + json.dumps(storage[part]) if part in storage else ""
+        out = out.replace("  @@STORAGE@@\n", f"  {storage_line}\n" if storage_line else "")
+        out = out.replace("  @@ROOT_LV_FILL@@\n", root_lv_fill if part == "disk-luks" else "")
         out = out.replace("@@SSH_PUB_KEY@@", json.dumps(e["SSH_PUB_KEY"]))
-        out = out.replace("@@USER_NAME@@", e["USER_NAME"])
         out = out.replace("@@DESKTOP@@", e["DESKTOP"])
         out = out.replace("@@WORK@@", e["WORK"])
         out = out.replace("@@PLYMOUTH_THEME@@", e["PLYMOUTH_THEME"])
@@ -112,10 +139,11 @@ for net in ("wired", "wifi"):
             f.write("#cloud-config\n" + out)
         open(f"{d}/meta-data", "w").close()
 PY
-  render_iso_seed_files "$SEED_DIR" "$WORK_DIR/sysinit" "$USER_NAME" "${DOTFILES_REPO:-}"
+  render_iso_seed_files "$SEED_DIR" "$WORK_DIR/sysinit" "${DOTFILES_REPO:-}"
 }
 
-# Same four selected-desktop choices as Debian. Ubuntu boots GRUB for BIOS and UEFI.
+# Same selected-desktop choices as Debian, plus an interactive LUKS whole-disk entry.
+# Ubuntu boots GRUB for BIOS and UEFI.
 configure_grub() {
   echo "Configuring GRUB ..."
   xorriso -osirrox on -indev "$ISO_DOWNLOAD" -extract /boot/grub/grub.cfg "$WORK_DIR/grub.orig.cfg" \
@@ -138,9 +166,10 @@ configure_grub() {
     i3) desktop_label="i3" ;;
     none) desktop_label="Headless" ;;
   esac
-  for part in disk manual; do
+  for part in disk disk-luks manual; do
     case "$part" in
       disk) part_label="ERASES WHOLE DISK" ;;
+      disk-luks) part_label="ERASES WHOLE DISK + LUKS" ;;
       manual) part_label="choose partitions" ;;
     esac
     for net in wired wifi; do

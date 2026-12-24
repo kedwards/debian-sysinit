@@ -2,7 +2,8 @@
 # Build-time substitutions:
 #   @@USERNAME@@           — Linux username created on first boot (default: devops)
 #   @@SSH_PUBKEY@@         — SSH public key for initial access before bootstrap runs
-#   @@USER_PASSWORD_HASH@@ — SHA-512 hash of USER_PASSWORD; enables console login
+#   USER_PASSWORD (build input) — adds a SHA-512 hash for console password login when set;
+#                                  otherwise the account is SSH-key only
 #   @@DESKTOP@@            — chezmoi's desktop answer (hyprland, i3 or none), so `chezmoi init` doesn't ask
 #   @@UPGRADE_SUITE@@      — Debian suite to dist-upgrade to before bootstrap (forky for Hyprland), or empty
 #   @@PLYMOUTH_THEME@@     — boot splash theme for bootstrap.sh: reach, personal or none
@@ -15,8 +16,8 @@ users:
     groups: [sudo]
     sudo: ALL=(ALL) NOPASSWD:ALL
     shell: /bin/bash
-    lock_passwd: false
-    passwd: @@USER_PASSWORD_HASH@@
+    lock_passwd: @@LOCK_PASSWD@@
+@@USER_PASSWORD_HASH_LINE@@
     ssh_authorized_keys:
       - @@SSH_PUBKEY@@
 

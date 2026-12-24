@@ -193,8 +193,15 @@ render_cloud_init_user_data() {
   # Debian suite to dist-upgrade the stable cloud image to before bootstrap, or empty.
   local upgrade_suite="${8:-}"
 
-  local hashed_password
-  hashed_password="$(openssl passwd -6 "$user_password")"
+  local hashed_password="" lock_passwd passwd_line
+  if [[ -n "$user_password" ]]; then
+    hashed_password="$(openssl passwd -6 "$user_password")"
+    lock_passwd=false
+    passwd_line="    passwd: $hashed_password"
+  else
+    lock_passwd=true
+    passwd_line=""
+  fi
 
   local seed_dir
   seed_dir="$(dirname "$template_path")"
@@ -237,7 +244,10 @@ PY
     { print }
   ' "$template_path" |
     sed -e "s|@@USERNAME@@|$username|g" \
+        -e "s|@SYSINIT_USERNAME@|$username|g" \
         -e "s|@@SSH_PUBKEY@@|$ssh_pubkey|g" \
+        -e "s|@@LOCK_PASSWD@@|$lock_passwd|g" \
+        -e "s|@@USER_PASSWORD_HASH_LINE@@|$passwd_line|g" \
         -e "s|@@USER_PASSWORD@@|$user_password|g" \
         -e "s|@@USER_PASSWORD_HASH@@|$hashed_password|g" \
         -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
@@ -382,12 +392,13 @@ stage_plymouth_assets() {
 render_iso_seed_files() {
   local seed_dir="$1"
   local output_dir="$2"
-  local username="$3"
-  local dotfiles_repo="${4:-}"
+  local dotfiles_repo="${3:-}"
 
   mkdir -p "$output_dir"
   cp "$seed_dir/bootstrap.sh" "$seed_dir/resolved-fallback-dns.conf" "$output_dir/"
-  sed -e "s|@@USERNAME@@|$username|g" -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
+  # @SYSINIT_USERNAME@ is filled in by the installer's late command with the user
+  # actually created (which may differ from any build-time default).
+  sed -e "s|@@DOTFILES_REPO@@|$dotfiles_repo|g" \
     -e "s|@@PLYMOUTH_THEME@@|${PLYMOUTH_THEME:-none}|g" \
     "$seed_dir/sysinit-bootstrap.service" > "$output_dir/sysinit-bootstrap.service"
   stage_theme_files "$seed_dir" "$output_dir/share"
@@ -427,19 +438,18 @@ resolve_sysinit_iso() {
 # given snippet files.
 _render_preseed_variant() {
   local template="$1" net_snippet="$2" part_snippet="$3" output="$4"
-  local disk="$5" user_name="$6" user_password="$7" ssh_pub_key="$8"
+  local disk="$5" user_snippet="$6" ssh_pub_key="$7"
 
   sed -e "s|@@DISK@@|$disk|g" \
       -e "s|@@SSH_PUB_KEY@@|$ssh_pub_key|g" \
-      -e "s|@@USER_NAME@@|$user_name|g" \
-      -e "s|@@USER_PASSWORD@@|$user_password|g" \
       -e "s|@@DESKTOP@@|${DESKTOP:-hyprland}|g" \
       -e "s|@@WORK@@|${WORK:-false}|g" \
       -e "s|@@PLYMOUTH_THEME@@|${PLYMOUTH_THEME:-none}|g" \
       "$template" \
-    | awk -v net="$net_snippet" -v part="$part_snippet" '
+    | awk -v net="$net_snippet" -v part="$part_snippet" -v user="$user_snippet" '
         /@@NETWORK_CONFIG@@/ { while ((getline ln < net) > 0) print ln; close(net); next }
         /@@PARTITIONING@@/   { while ((getline ln < part) > 0) print ln; close(part); next }
+        /@@USER_SECTION@@/   { while ((getline ln < user) > 0) print ln; close(user); next }
         { print }
       ' > "$output"
 }
@@ -455,6 +465,10 @@ _render_preseed_variant() {
 # Partitioning:
 #   disk    LVM on the whole disk, erasing it (unattended)
 #   manual  the installer's partitioning screen (interactive)
+#
+# User:
+#   USER_PASSWORD empty (default) -> d-i asks for full name, username and password
+#   USER_PASSWORD set             -> fully unattended, for automated test media
 #
 # d-i's netcfg only speaks WPA2-PSK — it cannot negotiate WPA3 or
 # WPA3-transition (PMF) and fails with "the exchange of keys and association
@@ -504,11 +518,25 @@ render_preseed_variants() {
     printf 'd-i grub-installer/with_other_os boolean true\n'
   } > "$part_manual"
 
+  # Leaving the user questions un-preseeded makes d-i ask for full name, username
+  # and password at install time; no credentials are stored on the ISO.
+  local user_snippet="$work_dir/user.cfg"
+  if [[ -n "$user_password" ]]; then
+    {
+      printf 'd-i passwd/user-fullname string %s\n' "$user_name"
+      printf 'd-i passwd/username string %s\n' "$user_name"
+      printf 'd-i passwd/user-password password %s\n' "$user_password"
+      printf 'd-i passwd/user-password-again password %s\n' "$user_password"
+    } > "$user_snippet"
+  else
+    : > "$user_snippet"
+  fi
+
   local net part
   for net in wired wifi; do
     for part in disk manual; do
       _render_preseed_variant "$template" "$work_dir/net-$net.cfg" "$work_dir/part-$part.cfg" \
-        "$work_dir/preseed-$net-$part.cfg" "$disk" "$user_name" "$user_password" "$ssh_pub_key"
+        "$work_dir/preseed-$net-$part.cfg" "$disk" "$user_snippet" "$ssh_pub_key"
     done
   done
 }

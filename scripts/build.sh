@@ -10,7 +10,8 @@ configure_install_inputs
 
 # Default user
 USER_NAME="${USER_NAME:-devops}"
-USER_PASSWORD="${USER_PASSWORD:-devops}"
+# Optional: set for unattended test media. Unset by default so no password is on the ISO.
+USER_PASSWORD="${USER_PASSWORD:-}"
 
 # Target disk for the whole-disk entry
 # /dev/nvme0n1  = NVMe (default)
@@ -87,7 +88,7 @@ create_preseed_config() {
   # The preseed late_command copies these from /cdrom/sysinit/ into the target;
   # no cloud-init on installed hardware.
   echo "Rendering first-boot files ..."
-  render_iso_seed_files "$SEED_DIR" "$ISO_EXTRACT/sysinit" "$USER_NAME" "${DOTFILES_REPO:-}"
+  render_iso_seed_files "$SEED_DIR" "$ISO_EXTRACT/sysinit" "${DOTFILES_REPO:-}"
 }
 
 # ---------------------------------------------------------------------------
@@ -151,8 +152,8 @@ print(offset)
 # each over Ethernet or Wi-Fi. Only disposable VM media starts automatically.
 #
 # preseed/file=/preseed-<net>-<part>.cfg points to the file inside the initrd.
-# Fully answered variants boot with auto=true + priority=critical and no
-# prompts. Variants that need input (manual partitioning or WiFi) drop
+# Wired whole-disk boots with auto=true + priority=critical: d-i asks only the
+# user questions (critical), or nothing when USER_PASSWORD is set. Variants that need input (manual partitioning or WiFi) drop
 # auto=true/quiet and use priority=high so d-i asks
 # only the un-preseeded questions and the rest stays unattended.
 #

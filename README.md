@@ -52,15 +52,24 @@ Each ISO is built for one `DESKTOP`: `hyprland`, `i3` or `none` (base system onl
 The default is Hyprland on Debian Testing and Ubuntu 26.10+, and i3 on Ubuntu 26.04.
 Hyprland is rejected on Ubuntu releases older than 26.10.
 
-BIOS and UEFI menus each offer four choices for that desktop:
+BIOS and UEFI menus each offer four choices for Debian and six for Ubuntu (the extra
+encrypted whole-disk pair) for that desktop:
 
-- **ERASES WHOLE DISK (Ethernet)** — unattended LVM installation to `DISK`.
+- **ERASES WHOLE DISK (Ethernet)** — LVM installation to `DISK`; asks only for your user info
+  (nothing at all when `USER_PASSWORD` is set).
 - **ERASES WHOLE DISK (WiFi)** — the same layout, with network prompts.
+- **ERASES WHOLE DISK + LUKS (Ethernet)** — encrypted whole-disk LVM (Ubuntu ISO only). On the
+  storage screen pick the disk, tick "Encrypt the LVM group with LUKS" and enter a passphrase;
+  without that tick the install is not encrypted.
+- **ERASES WHOLE DISK + LUKS (WiFi)** — the same encrypted layout, with network prompts.
 - **choose partitions (Ethernet)** — opens the installer's partitioning screen.
 - **choose partitions (WiFi)** — opens partitioning and network setup.
 
-Partitioning choices (including disk encryption) come only from "choose partitions" and
-WiFi credentials only from the WiFi network prompts; neither is ever stored on the ISO.
+Partitioning choices (including disk encryption) come from the LUKS and "choose partitions"
+entries, WiFi credentials only from the WiFi network prompts, and the user name and password
+only from the installer's identity/user prompts; no passphrase or password is ever stored on
+the ISO by default. The LUKS entry grows the root LV to fill the encrypted volume group,
+avoiding Ubuntu Server's default 100 GiB scaled root LV.
 
 Hardware ISOs **wait for an explicit selection**; they do not erase a disk after a countdown.
 Only the disposable media built by `iso:test` and `iso:run` automatically starts installation.
@@ -146,7 +155,8 @@ The custom ISO:
 - rewrites BIOS and UEFI boot entries for the four installation choices
 - installs Debian Testing (forky), using either whole-disk LVM or manual partitioning.
   The installer itself remains the stable trixie installer
-- creates a `devops` user by default
+- asks for your full name, username and password at install time (no password hash on the ISO;
+  setting `USER_PASSWORD` pre-answers them for unattended test media)
 - installs `openssh-server`, `sudo`, `curl`, `git`, `gnupg`, `systemd-resolved`, and `qemu-guest-agent` (no `cloud-init`)
 - injects your SSH public key and enables SSH access
 - copies `bootstrap.sh`, `sysinit-bootstrap.service` and the DNS fallback from `/cdrom/sysinit/` in its `late_command`
@@ -156,18 +166,21 @@ The custom ISO:
 ### Ubuntu autoinstall ISO
 
 `DISTRO=ubuntu task iso:build` remasters the newest Ubuntu `UBUNTU_RELEASE` (default `26.04`) live-server
-ISO with the same first-boot setup and four installation choices:
+ISO with the same first-boot setup and six installation choices:
 
 - uses the selected release and desktop independently, with i3 as the default for Ubuntu 26.04
 - one NoCloud seed per entry in `/sysinit/<net>-<part>/` on the ISO, picked with `ds=nocloud;s=...` on the
   kernel command line, with the autoinstall rendered from `seed/autoinstall.yaml.tmpl`
-- whole disk: LVM using all of `DISK`; choose partitions: the storage screen.
+- whole disk: LVM using all of `DISK`, or an interactive variant that asks for a LUKS
+  passphrase and fills the encrypted VG; choose partitions: the storage screen.
   WiFi shows the network screen
 - explicitly selects the Ubuntu archive instead of accepting an offline fallback.
   Wired DHCP routes are preserved during installer network reconfiguration; this installer-only
   setting is removed before NetworkManager takes over the installed system
 - NetworkManager alone manages the installed system's network; systemd-networkd is disabled
-- the user, SSH access, passwordless sudo, desktop/work answers and first-boot bootstrap match Debian
+- asks for your name, username and password on the identity screen (no password hash on the ISO;
+  setting `USER_PASSWORD` pre-answers them for unattended test media), then installs your SSH
+  public key, passwordless sudo, desktop/work answers and the same first-boot bootstrap as Debian
 - cloud-init stays installed (Ubuntu's installer uses it) but with its network handling turned off
 
 `DISTRO=ubuntu` works with `iso:test`, `iso:run` and `iso:boot` too.
@@ -252,7 +265,10 @@ The first-boot service runs the base bootstrap, then fetches and applies `DOTFIL
 The repository is fetched at provisioning time: local uncommitted dotfiles are not included,
 and changing the remote dotfiles alone does not require rebuilding the installer.
 
-Set `USER_NAME`, `USER_PASSWORD` and `DISK` appropriately before building hardware media.
+Set `USER_NAME` (default `devops`, used as the cloud-image user and as the ISO user when
+`USER_PASSWORD` is set) and `DISK` appropriately before building hardware media. Leave
+`USER_PASSWORD` unset so the installer asks for your user info; setting it bakes the password
+into the media for unattended installs (used by `iso:test` and `iso:run`).
 To use another repository:
 
 ```bash path=null start=null
@@ -335,7 +351,10 @@ the variables declared at the top of `Taskfile.yml`.
 - `PLYMOUTH_THEME` — boot menu art and boot splash: `none` (default), `reach` or `personal`
 - `UBUNTU_RELEASE` — Ubuntu release for the ISO and cloud image, default `26.04`
 - `USER_NAME` — install/bootstrap user name, default `devops`
-- `USER_PASSWORD` — user password for ISO and cloud installs, default `devops`
+- `USER_PASSWORD` — optional user password, empty by default: ISO installs prompt for full name,
+  username and password at install time and cloud images create an SSH-key-only user. Set it only
+  for unattended installs (the automated `iso:test`/`iso:run` media default to `devops`); it is
+  written into the ISO seed or cloud `user-data`
 - `SSH_PUBKEY` — explicit public key content to inject
 - `SSH_PORT` — forwarded host SSH port, default `2222`
 - `QEMU_DISPLAY` — test VM display, `gtk` (default) or `none`.
@@ -397,8 +416,11 @@ These artifacts are ignored by git.
 
 ## Notes
 
-- Defaults are for personal testing, not hardened production installs: `devops`/`devops`,
-  SSH access and passwordless sudo.
-- Change credentials before installing on real hardware. Changing `USER_PASSWORD` does not disable
-  passwordless sudo; that policy is set in the installer/cloud templates.
-- Treat customized installation media as private: Debian preseed passwords are readable from the ISO.
+- Defaults are for personal testing, not hardened production installs: SSH access and
+  passwordless sudo are enabled, and `USER_NAME` defaults to `devops`.
+- Hardware ISOs prompt for the user's password at install time, so the media has no password hash
+  or plaintext password by default. `USER_PASSWORD` only disables that prompt for unattended media.
+  Changing `USER_PASSWORD` does not disable passwordless sudo; that policy is set in the
+  installer/cloud templates.
+- Treat customized installation media as private when `USER_PASSWORD` is set: Debian preseed
+  passwords and Ubuntu autoinstall user credentials are readable from the ISO.

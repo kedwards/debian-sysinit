@@ -10,7 +10,8 @@ source "$SCRIPT_DIR/lib/common.sh"
 configure_install_inputs
 
 USER_NAME="${USER_NAME:-devops}"
-USER_PASSWORD="${USER_PASSWORD:-devops}"
+# Optional: when unset the cloud user is SSH-key only (no password hash in the seed).
+USER_PASSWORD="${USER_PASSWORD:-}"
 # debian (trixie generic cloud image) or ubuntu (UBUNTU_RELEASE server cloud image)
 DISTRO="${DISTRO:-debian}"
 UBUNTU_RELEASE="${UBUNTU_RELEASE:-26.04}"

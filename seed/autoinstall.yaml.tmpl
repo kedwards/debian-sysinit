@@ -1,9 +1,12 @@
 # Ubuntu autoinstall (Subiquity), the counterpart of preseed.cfg.tmpl. One NoCloud seed per
 # boot menu entry is rendered by scripts/build-ubuntu.sh into /sysinit/<net>-<part>/user-data on the ISO:
-#   @@INTERACTIVE@@  screens still shown: network (Wi-Fi), storage (manual)
+#   @@INTERACTIVE@@  screens still shown: identity (when USER_PASSWORD is unset),
+#                    network (Wi-Fi), storage (LUKS passphrase, manual)
+#   @@IDENTITY@@     full identity section when USER_PASSWORD is set, omitted otherwise
 #   @@NETWORK@@      wired DHCP, omitted for Wi-Fi (the network screen asks)
-#   @@STORAGE@@      whole disk (LVM), or a default for the storage screen
-#   @@USER_NAME@@, @@PASSWORD_HASH@@, @@SSH_PUB_KEY@@
+#   @@STORAGE@@      whole disk (LVM), a default for the manual screen, omitted for LUKS
+#   @@ROOT_LV_FILL@@ optional late-command to grow an interactive LVM root to fill the disk
+#   @@SSH_PUB_KEY@@, @@DESKTOP@@, @@WORK@@, @@PLYMOUTH_THEME@@
 autoinstall:
   version: 1
   interactive-sections: @@INTERACTIVE@@
@@ -21,11 +24,7 @@ autoinstall:
     fallback: abort
   @@NETWORK@@
   @@STORAGE@@
-  identity:
-    hostname: ubuntu
-    realname: @@USER_NAME@@
-    username: @@USER_NAME@@
-    password: @@PASSWORD_HASH@@
+  @@IDENTITY@@
   ssh:
     install-server: true
     allow-pw: true
@@ -53,7 +52,9 @@ autoinstall:
   late-commands:
     - |
       set -eu
-      u=@@USER_NAME@@
+      # The identity screen may have created a different user than the build-time default.
+      u="$(awk -F: '$3 >= 1000 && $3 < 65534 { print $1; exit }' /target/etc/passwd)"
+      [ -n "$u" ]
       mkdir -p /target/home/$u/.config/chezmoi
       printf '[data]\n    desktop = "@@DESKTOP@@"\n    work = @@WORK@@\n' > /target/home/$u/.config/chezmoi/chezmoi.toml
       printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$u" > /target/etc/sudoers.d/$u
@@ -62,7 +63,7 @@ autoinstall:
       printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue
       cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh
       cp -r /cdrom/sysinit/share/. /target/usr/share/
-      cp /cdrom/sysinit/sysinit-bootstrap.service /target/etc/systemd/system/sysinit-bootstrap.service
+      sed "s|@SYSINIT_USERNAME@|$u|g" /cdrom/sysinit/sysinit-bootstrap.service > /target/etc/systemd/system/sysinit-bootstrap.service
       cp /cdrom/sysinit/resolved-fallback-dns.conf /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf
       chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh
       chmod 0644 /target/etc/systemd/system/sysinit-bootstrap.service /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf
@@ -98,3 +99,4 @@ autoinstall:
       # Otherwise networkd also configures every interface, through dracut's catch-all .network file.
       curtin in-target -- systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
       curtin in-target -- systemctl enable NetworkManager.service sysinit-bootstrap.service
+  @@ROOT_LV_FILL@@

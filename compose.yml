@@ -46,7 +46,7 @@ services:
       TEST_DISK: ${TEST_DISK:-}
       TEST_ISO: ${TEST_ISO:-}
       USER_NAME: ${USER_NAME:-devops}
-      USER_PASSWORD: ${USER_PASSWORD:-devops}
+      USER_PASSWORD: ${USER_PASSWORD:-}
     volumes:
       - .:/workspace
       # Optional host paths default to /dev/null

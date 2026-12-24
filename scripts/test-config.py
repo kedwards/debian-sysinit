@@ -129,11 +129,12 @@ class InstallerConfigTests(unittest.TestCase):
         for theme in ["none", "personal", "reach"]:
             with self.subTest(theme=theme), tempfile.TemporaryDirectory() as tmp:
                 result = bash(
-                    f'render_iso_seed_files "{ROOT}/seed" "{tmp}" tester owner/dotfiles',
+                    f'render_iso_seed_files "{ROOT}/seed" "{tmp}" owner/dotfiles',
                     PLYMOUTH_THEME=theme,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 unit = (Path(tmp) / "sysinit-bootstrap.service").read_text()
+                self.assertIn("User=@SYSINIT_USERNAME@", unit)
                 self.assertIn(f"Environment=PLYMOUTH_THEME={theme}", unit)
                 share = Path(tmp) / "share"
                 self.assertTrue(share.is_dir(), "late commands copy share/. unconditionally")
@@ -478,6 +479,47 @@ esac
                 if not line.lstrip().startswith("#")
             ))
 
+    def test_cloud_seed_locks_password_when_user_password_is_unset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "user-data"
+            for password, lock, has_hash in [("", "true", False), ("test-pass", "false", True)]:
+                with self.subTest(password=password):
+                    result = bash(
+                        f'render_cloud_init_user_data "{ROOT}/seed/user-data" "{output}" '
+                        f'tester "{password}" "ssh-ed25519 AAAA test" owner/dotfiles i3 forky',
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    content = output.read_text()
+                    self.assertIn(f"lock_passwd: {lock}", content)
+                    self.assertEqual("passwd: $6$" in content, has_hash)
+                    self.assertIn("User=tester", content)
+                    self.assertNotIn("@SYSINIT_USERNAME@", content)
+                    self.assertNotIn("@@", "\n".join(
+                        line for line in content.splitlines()
+                        if not line.lstrip().startswith("#")
+                    ))
+
+    def test_debian_interactive_user_info_by_default(self):
+        for password in ("", "test-pass"):
+            with self.subTest(password=password), tempfile.TemporaryDirectory() as tmp:
+                result = bash(
+                    f'render_preseed_variants "{ROOT}/preseed.cfg.tmpl" "{tmp}" '
+                    f'/dev/vda tester "{password}" "ssh-ed25519 AAAA test"'
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                seeds = sorted(Path(tmp).glob("preseed-*.cfg"))
+                self.assertEqual(len(seeds), 4)
+                content = (Path(tmp) / "preseed-wired-disk.cfg").read_text()
+                self.assertIn('u="$(awk -F:', content)
+                self.assertIn('sed "s|@SYSINIT_USERNAME@|$u|g"', content)
+                self.assertNotIn("@@USER_NAME@@", content)
+                self.assertEqual("d-i passwd/username string " in content, bool(password))
+                self.assertEqual("d-i passwd/user-password password " in content, bool(password))
+                self.assertNotIn("@@", "\n".join(
+                    line for line in content.splitlines()
+                    if not line.lstrip().startswith("#")
+                ))
+
     def test_ubuntu_seed_contains_selected_desktop_and_work(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = bash(
@@ -491,7 +533,7 @@ esac
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             seeds = list(Path(tmp).glob("sysinit/*/user-data"))
-            self.assertEqual(len(seeds), 4)
+            self.assertEqual(len(seeds), 6)
             content = (Path(tmp) / "sysinit/wired-disk/user-data").read_text()
             self.assertIn('desktop = "i3"', content)
             self.assertIn("work = true", content)
@@ -523,6 +565,113 @@ esac
                 line for line in content.splitlines()
                 if not line.lstrip().startswith("#")
             ))
+
+    def test_ubuntu_identity_is_interactive_unless_user_password_is_set(self):
+        render = (
+            function("scripts/build-ubuntu.sh", "render_autoinstall_variants")
+            + '\nrender_autoinstall_variants'
+        )
+        for password in ("", "test-pass"):
+            with self.subTest(password=password), tempfile.TemporaryDirectory() as tmp:
+                result = bash(
+                    render, TEMPLATE=str(ROOT / "seed/autoinstall.yaml.tmpl"),
+                    SEED_DIR=str(ROOT / "seed"), WORK_DIR=tmp,
+                    DISK="/dev/vda", USER_NAME="tester", USER_PASSWORD=password,
+                    SSH_PUBKEY="ssh-ed25519 AAAA test", DESKTOP="i3", WORK="false",
+                    PLYMOUTH_THEME="none",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                seeds = sorted(Path(tmp).glob("sysinit/*/user-data"))
+                self.assertEqual(len(seeds), 6)
+                for seed in seeds:
+                    content = seed.read_text()
+                    interactive = json.loads(re.search(
+                        r"^  interactive-sections: (.+)$", content, re.MULTILINE
+                    ).group(1))
+                    self.assertEqual("identity" in interactive, not password)
+                    identity = re.search(r"^  identity: (.+)$", content, re.MULTILINE)
+                    if password:
+                        self.assertIsNotNone(identity)
+                        data = json.loads(identity.group(1))
+                        self.assertEqual(data["username"], "tester")
+                        self.assertEqual(data["hostname"], "ubuntu")
+                        self.assertTrue(data["password"].startswith("$6$"))
+                        self.assertNotIn(password, content)
+                    else:
+                        self.assertIsNone(identity)
+                        self.assertNotIn("$6$", content)
+                    self.assertIn('u="$(awk -F:', content)
+                    self.assertIn('sed "s|@SYSINIT_USERNAME@|$u|g"', content)
+                    self.assertNotIn("@@", "\n".join(
+                        line for line in content.splitlines()
+                        if not line.lstrip().startswith("#")
+                    ))
+
+    def test_ubuntu_interactive_luks_whole_disk_option(self):
+        render = (
+            function("scripts/build-ubuntu.sh", "render_autoinstall_variants")
+            + '\nrender_autoinstall_variants'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            result = bash(
+                render, TEMPLATE=str(ROOT / "seed/autoinstall.yaml.tmpl"),
+                SEED_DIR=str(ROOT / "seed"), WORK_DIR=tmp,
+                DISK="/dev/vda", USER_NAME="tester", USER_PASSWORD="unused",
+                SSH_PUBKEY="ssh-ed25519 AAAA test", DESKTOP="i3", WORK="false",
+                PLYMOUTH_THEME="none",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            def seed(name):
+                return (Path(tmp) / f"sysinit/{name}/user-data").read_text()
+
+            def interactive(name):
+                line = re.search(r"^  interactive-sections: (.+)$", seed(name), re.MULTILINE)
+                self.assertIsNotNone(line)
+                return json.loads(line.group(1))
+
+            def storage(name):
+                line = re.search(r"^  storage: (.+)$", seed(name), re.MULTILINE)
+                return json.loads(line.group(1)) if line else None
+
+            self.assertEqual(interactive("wired-disk"), [])
+            self.assertEqual(storage("wired-disk")["layout"]["sizing-policy"], "all")
+            self.assertNotIn("lvextend", seed("wired-disk"))
+
+            self.assertEqual(interactive("wired-disk-luks"), ["storage"])
+            self.assertEqual(interactive("wifi-disk-luks"), ["network", "storage"])
+            self.assertIsNone(storage("wired-disk-luks"))
+            self.assertIn("lvextend -r -l +100%FREE", seed("wired-disk-luks"))
+
+            self.assertEqual(interactive("wired-manual"), ["storage"])
+            self.assertEqual(storage("wired-manual"), {"layout": {"name": "direct"}})
+            self.assertNotIn("lvextend", seed("wired-manual"))
+
+    def test_ubuntu_menu_offers_interactive_luks_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = bash(
+                function("scripts/build-ubuntu.sh", "configure_grub")
+                + '''
+xorriso() {
+  if [[ "$*" == *"-osirrox"* ]]; then
+    printf 'linux /casper/vmlinuz ---\\ninitrd /casper/initrd\\n' > "$WORK_DIR/grub.orig.cfg"
+    printf 'abc ./boot/grub/grub.cfg\\n' > "$WORK_DIR/md5sum.txt"
+  fi
+}
+write_grub_theme() { :; }
+grub_cfg_header() { printf 'set timeout=-1'; }
+configure_grub
+''',
+                WORK_DIR=tmp, ISO_DOWNLOAD="unused", SEED_DIR=str(ROOT / "seed"),
+                DESKTOP="i3", AUTO_INSTALL="0",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            grub = (Path(tmp) / "grub.cfg").read_text()
+            self.assertEqual(grub.count("menuentry "), 6)
+            self.assertIn("i3 - ERASES WHOLE DISK + LUKS (Ethernet)", grub)
+            self.assertIn("i3 - ERASES WHOLE DISK + LUKS (WiFi)", grub)
+            self.assertIn("/cdrom/sysinit/wired-disk-luks/", grub)
+            self.assertIn("/cdrom/sysinit/wifi-disk-luks/", grub)
 
     def test_ubuntu_restores_dhcp_dropped_by_the_network_screen(self):
         template = (ROOT / "seed/autoinstall.yaml.tmpl").read_text()

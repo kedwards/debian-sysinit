@@ -36,11 +36,10 @@ d-i clock-setup/ntp boolean true
 @@PARTITIONING@@
 
 ### ---------- Users ----------
+# USER_PASSWORD unset leaves the user questions un-preseeded so d-i prompts for
+# full name, username and password at install time; no credentials on the ISO.
 d-i passwd/root-login boolean false
-d-i passwd/user-fullname string @@USER_NAME@@
-d-i passwd/username string @@USER_NAME@@
-d-i passwd/user-password password @@USER_PASSWORD@@
-d-i passwd/user-password-again password @@USER_PASSWORD@@
+@@USER_SECTION@@
 d-i passwd/user-default-groups string sudo
 
 ### ---------- Packages ----------
@@ -70,26 +69,27 @@ popularity-contest popularity-contest/participate boolean false
 # it fails). systemd-resolved goes in last because installing it points
 # /etc/resolv.conf at a stub that only exists once the system boots.
 d-i preseed/late_command string \
+    u="$(awk -F: '$3 >= 1000 && $3 < 65534 { print $1; exit }' /target/etc/passwd)"; \
     in-target sed -i '/cdrom/d' /etc/apt/sources.list; \
     in-target systemctl enable ssh; \
     in-target systemctl enable qemu-guest-agent; \
     in-target mkdir -p /opt; \
-    in-target chown @@USER_NAME@@:@@USER_NAME@@ /opt; \
-    in-target mkdir -p /home/@@USER_NAME@@/.ssh; \
-    in-target sh -c "printf '%s\n' '@@SSH_PUB_KEY@@' > /home/@@USER_NAME@@/.ssh/authorized_keys"; \
-    in-target chown -R @@USER_NAME@@:@@USER_NAME@@ /home/@@USER_NAME@@/.ssh; \
-    in-target chmod 700 /home/@@USER_NAME@@/.ssh; \
-    in-target chmod 600 /home/@@USER_NAME@@/.ssh/authorized_keys; \
-    in-target sh -c "printf '@@USER_NAME@@ ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/@@USER_NAME@@"; \
-    in-target chmod 0440 /etc/sudoers.d/@@USER_NAME@@; \
-    mkdir -p /target/home/@@USER_NAME@@/.config/chezmoi; \
-    printf '[data]\n    desktop = "@@DESKTOP@@"\n    work = @@WORK@@\n' > /target/home/@@USER_NAME@@/.config/chezmoi/chezmoi.toml; \
-    in-target chown -R @@USER_NAME@@:@@USER_NAME@@ /home/@@USER_NAME@@/.config; \
+    in-target chown "$u:$u" /opt; \
+    in-target mkdir -p "/home/$u/.ssh"; \
+    in-target sh -c "printf '%s\n' '@@SSH_PUB_KEY@@' > /home/$u/.ssh/authorized_keys"; \
+    in-target chown -R "$u:$u" "/home/$u/.ssh"; \
+    in-target chmod 700 "/home/$u/.ssh"; \
+    in-target chmod 600 "/home/$u/.ssh/authorized_keys"; \
+    in-target sh -c "printf '$u ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/$u"; \
+    in-target chmod 0440 "/etc/sudoers.d/$u"; \
+    mkdir -p "/target/home/$u/.config/chezmoi"; \
+    printf '[data]\n    desktop = "@@DESKTOP@@"\n    work = @@WORK@@\n' > "/target/home/$u/.config/chezmoi/chezmoi.toml"; \
+    in-target chown -R "$u:$u" "/home/$u/.config"; \
     mkdir -p /target/usr/local/lib/sysinit /target/etc/systemd/resolved.conf.d /target/etc/issue.d; \
     printf 'First-boot setup is running and reboots when done. Progress: sudo journalctl -fu sysinit-bootstrap\n\n' > /target/etc/issue.d/sysinit.issue; \
     cp /cdrom/sysinit/bootstrap.sh /target/usr/local/lib/sysinit/bootstrap.sh; \
     cp -r /cdrom/sysinit/share/. /target/usr/share/; \
-    cp /cdrom/sysinit/sysinit-bootstrap.service /target/etc/systemd/system/sysinit-bootstrap.service; \
+    sed "s|@SYSINIT_USERNAME@|$u|g" /cdrom/sysinit/sysinit-bootstrap.service > /target/etc/systemd/system/sysinit-bootstrap.service; \
     cp /cdrom/sysinit/resolved-fallback-dns.conf /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \
     chmod 0755 /target/usr/local/lib/sysinit/bootstrap.sh; \
     chmod 0644 /target/etc/systemd/system/sysinit-bootstrap.service /target/etc/systemd/resolved.conf.d/99-qemu-dns.conf; \

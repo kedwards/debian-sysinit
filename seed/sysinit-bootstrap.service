@@ -11,12 +11,12 @@ StartLimitBurst=10
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-User=@@USERNAME@@
-Group=@@USERNAME@@
-Environment=HOME=/home/@@USERNAME@@
+User=@SYSINIT_USERNAME@
+Group=@SYSINIT_USERNAME@
+Environment=HOME=/home/@SYSINIT_USERNAME@
 Environment=DOTFILES_REPO=@@DOTFILES_REPO@@
 Environment=PLYMOUTH_THEME=@@PLYMOUTH_THEME@@
-WorkingDirectory=/home/@@USERNAME@@
+WorkingDirectory=/home/@SYSINIT_USERNAME@
 ExecStart=/usr/local/lib/sysinit/bootstrap.sh
 Restart=on-failure
 RestartSec=15
