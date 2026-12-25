@@ -2,7 +2,9 @@ Reach / Personal Boot Splash Assets
 ===================================
 
 Two visual variants are included:
-- reach/: Reach DevOps Installer branding and distro/desktop icon row.
+- reach/: Reach DevOps splash art and distro/desktop icon row. reach-* says
+  "Reach DevOps Engineering" (installed system's boot menu and splash); reach-installer-*
+  says "Reach DevOps Installer" (ISO boot menus).
 - personal/: the GitHub banner (personal/source/github-banner.jpg) on a starfield with a
   name caption. Generated, with the GRUB backgrounds and fonts, by scripts/make-theme-art.sh;
   the personal SVGs are from the earlier cosmic artwork.

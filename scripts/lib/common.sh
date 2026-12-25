@@ -363,16 +363,34 @@ local-hostname: $hostname
 EOF
 }
 
+# Path of a PLYMOUTH_THEME menu image, <theme>-<suffix> in reach-splash-assets/<theme>/.
+# The installer media (target "media") prefers <theme>-installer-<suffix>, so the ISO
+# menus can say "Installer" while the installed system's boot art does not; themes
+# without an installer variant use the same art for both.
+# Usage: theme_art <seed dir> <suffix, e.g. grub-1920x1080.jpg> [media|system]
+theme_art() {
+  local dir
+  dir="$(dirname "$1")/reach-splash-assets/$PLYMOUTH_THEME"
+  if [[ "${3:-media}" == media && -f "$dir/$PLYMOUTH_THEME-installer-$2" ]]; then
+    printf '%s\n' "$dir/$PLYMOUTH_THEME-installer-$2"
+  else
+    printf '%s\n' "$dir/$PLYMOUTH_THEME-$2"
+  fi
+}
+
 # GRUB menu theme over the PLYMOUTH_THEME artwork, shared by the Debian and Ubuntu
 # ISO menus and the installed system's boot menu. Writes nothing for none.
 # JPEG: signed UEFI GRUB builds (Debian's at least) have jpeg built in but no png.
 # The <theme>-grub art has the splash's static progress bar blended out
 # (scripts/make-theme-art.sh); the menu sits in that band. Crop rather than stretch
 # the 16:9 art on other aspect ratios.
-# Usage: write_grub_theme <seed dir> <theme dir> [timeout text with %d]
+# Usage: write_grub_theme <seed dir> <theme dir> [timeout text with %d] [media|system]
+# media (default, the ISO menus) uses theme_art's installer variant; system (the
+# installed boot menu) uses the boot art.
 write_grub_theme() {
   local seed_dir="$1" theme_dir="$2"
   local timeout_text="${3:-Installing the highlighted entry in %d seconds}"
+  local target="${4:-media}"
   [[ "${PLYMOUTH_THEME:-none}" != none ]] || return 0
   local menu_top
   case "$PLYMOUTH_THEME" in
@@ -382,7 +400,7 @@ write_grub_theme() {
   local assets
   assets="$(dirname "$seed_dir")/reach-splash-assets"
   mkdir -p "$theme_dir"
-  cp "$assets/$PLYMOUTH_THEME/$PLYMOUTH_THEME-grub-1920x1080.jpg" "$theme_dir/splash.jpg"
+  cp "$(theme_art "$seed_dir" grub-1920x1080.jpg "$target")" "$theme_dir/splash.jpg"
   # Fonts must be loaded before the theme: update-grub's 00_header loads every
   # <theme dir>/*.pf2; the ISO menus load them in grub_cfg_header. Without them
   # GRUB falls back to its default font.
@@ -426,7 +444,7 @@ stage_theme_files() {
   [[ "${PLYMOUTH_THEME:-none}" != none ]] || return 0
   stage_plymouth_assets "$seed_dir" "$share_dir/plymouth/themes" || return 1
   write_grub_theme "$seed_dir" "$share_dir/grub/themes/$PLYMOUTH_THEME" \
-    "Booting the highlighted entry in %d seconds"
+    "Booting the highlighted entry in %d seconds" system
 }
 
 # GRUB config header: graphical theme when a font loads, then default/timeout.

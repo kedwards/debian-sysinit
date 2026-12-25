@@ -85,6 +85,8 @@ chezmoi initialization uses the intended desktop and work-machine settings.
 - `none` (default) — upstream text/plain installer menus, no custom Plymouth theme, no splash during
   first-boot provisioning and no `splash` added to the kernel command line.
 - `reach` — Reach DevOps artwork on the BIOS (isolinux) and UEFI (GRUB) menus, and the `reach` Plymouth theme.
+  The ISO menus say "Reach DevOps Installer" (`reach-installer-*` art); the installed system's GRUB
+  menu and splash say "Reach DevOps Engineering".
 - `personal` — the GitHub banner (`reach-splash-assets/personal/source/github-banner.jpg`) on a starfield
   with a name caption, on the menus and as the `personal` Plymouth theme.
 

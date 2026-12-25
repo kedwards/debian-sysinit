@@ -171,7 +171,7 @@ configure_bootloaders() {
   local isolinux_cfg grub_cfg
   isolinux_cfg=$'ui vesamenu.c32\n'
   if [[ "$PLYMOUTH_THEME" != none ]]; then
-    cp "$(dirname "$SEED_DIR")/reach-splash-assets/$PLYMOUTH_THEME/$PLYMOUTH_THEME-640x480.png" "$ISO_EXTRACT/isolinux/splash.png"
+    cp "$(theme_art "$SEED_DIR" 640x480.png)" "$ISO_EXTRACT/isolinux/splash.png"
     isolinux_cfg+=$'menu background splash.png\nmenu vshift 24\nmenu rows 4\n'
     isolinux_cfg+=$'menu timeoutrow 1\nmenu tabmsgrow 0\nmenu cmdlinerow 29\n'
   fi

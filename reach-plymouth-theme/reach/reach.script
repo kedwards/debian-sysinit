@@ -91,7 +91,7 @@ fun new_layout(left, width, height)
     ui.mark.sprite = Sprite(ui.mark.image);
     ui.mark.sprite.SetPosition(ui.center - ui.mark.size / 2, Math.Int(height * 0.17), 10);
 
-    ui.heading.image = Image.Text("Reach DevOps Installer", 1.0, 0.98, 1.0, 1.0, "Sans Bold " + Math.Int(38 * ui.scale));
+    ui.heading.image = Image.Text("Reach DevOps Engineering", 1.0, 0.98, 1.0, 1.0, "Sans Bold " + Math.Int(38 * ui.scale));
     ui.heading.sprite = Sprite(ui.heading.image);
     ui.heading.sprite.SetPosition(ui.center - ui.heading.image.GetWidth() / 2, Math.Int(height * 0.555), 20);
 

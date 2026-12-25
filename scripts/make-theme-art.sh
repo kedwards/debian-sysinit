@@ -47,8 +47,13 @@ convert "$WORK/mark.png" "$WORK/mark-alpha.png" -alpha off -compose copy_opacity
 convert -size 1920x1080 xc:black -fill white -draw "roundrectangle 380,660 1540,830 50,50" \
   -blur 0x26 -level 0,50% "$WORK/grub-mask.png"
 convert -size 1920x1080 'gradient:srgb(1%,2%,10%)-srgb(0.3%,1%,7.5%)' "$WORK/grub-fill.png"
-convert "$reach_src" "$WORK/grub-fill.png" "$WORK/grub-mask.png" -composite "$WORK/reach-grub.png"
-jpeg "$WORK/reach-grub.png" "$ASSETS/reach/reach-grub-1920x1080.jpg"
+# reach-* ("Reach DevOps Engineering") is the installed system's boot art;
+# reach-installer-* ("Reach DevOps Installer") is used on the ISO menus.
+for variant in reach reach-installer; do
+  convert "$ASSETS/reach/$variant-1920x1080.png" "$WORK/grub-fill.png" "$WORK/grub-mask.png" \
+    -composite "$WORK/$variant-grub.png"
+  jpeg "$WORK/$variant-grub.png" "$ASSETS/reach/$variant-grub-1920x1080.jpg"
+done
 
 # --- personal: banner composition -------------------------------------------------
 # Starfield in the banner's navy (its top edge is about #050926), the banner as a

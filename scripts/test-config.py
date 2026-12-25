@@ -244,10 +244,13 @@ class InstallerConfigTests(unittest.TestCase):
                             header.index(f"loadfont /custom/{shipped[name]}"),
                             header.index("set theme="),
                         )
-                    self.assertEqual(
-                        (Path(tmp) / "grub/splash.jpg").read_bytes(),
-                        (ROOT / f"reach-splash-assets/{theme}/{theme}-grub-1920x1080.jpg").read_bytes(),
-                    )
+                    # The ISO menus use the installer variant where the theme has one.
+                    art = ROOT / f"reach-splash-assets/{theme}"
+                    media = art / f"{theme}-installer-grub-1920x1080.jpg"
+                    if not media.is_file():
+                        media = art / f"{theme}-grub-1920x1080.jpg"
+                    self.assertEqual(theme == "reach", "installer" in media.name)
+                    self.assertEqual((Path(tmp) / "grub/splash.jpg").read_bytes(), media.read_bytes())
 
     def test_grub_splash_jpegs_are_baseline(self):
         # GRUB's jpeg module decodes only baseline (SOF0) JPEGs; a progressive
@@ -954,6 +957,31 @@ configure_grub
             self.assertNotIn("free space", grub)
             self.assertNotIn("sysinit_desktop=i3", grub)
             self.assertIn("timeout 0", bios)
+
+    def test_installer_menus_say_installer_and_boot_art_does_not(self):
+        art = ROOT / "reach-splash-assets/reach"
+        with tempfile.TemporaryDirectory() as tmp:
+            for subdir in ["isolinux", "boot/grub"]:
+                (Path(tmp) / subdir).mkdir(parents=True)
+            (Path(tmp) / "isolinux/vesamenu.c32").write_bytes(b"upstream BIOS menu module")
+            result = bash(
+                function("scripts/build.sh", "configure_bootloaders")
+                + '\nconfigure_bootloaders',
+                ISO_EXTRACT=tmp, SEED_DIR=str(ROOT / "seed"), DESKTOP="i3",
+                PLYMOUTH_THEME="reach",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                (Path(tmp) / "isolinux/splash.png").read_bytes(),
+                (art / "reach-installer-640x480.png").read_bytes(),
+            )
+            self.assertEqual(
+                (Path(tmp) / "boot/grub/sysinit/splash.jpg").read_bytes(),
+                (art / "reach-installer-grub-1920x1080.jpg").read_bytes(),
+            )
+        script = (ROOT / "reach-plymouth-theme/reach/reach.script").read_text()
+        self.assertIn('"Reach DevOps Engineering"', script)
+        self.assertNotIn("Installer", script)
 
     def test_docker_suite_never_crosses_distributions(self):
         policy = function("seed/bootstrap.sh", "docker_repository_suite")
